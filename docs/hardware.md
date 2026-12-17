@@ -122,11 +122,11 @@ l'écran quand le pont tourne.
   le repli 8 bpp RGB332 (76,8 Ko) est actif (`hello` → `"face_frame":"rgb332"`). Le tampon
   est dessiné hors écran puis poussé d'un bloc (`pushSprite`) toutes les ~70 ms, ce qui
   supprime le scintillement du rendu direct.
-- **Flashs validés** : v0.2.0 le 17/12 vers 22:50, puis v0.2.1 vers 22:58 (529 440 octets à
-  0x10000, « Hash of data verified ») ; pont reconnecté, `hello fw=0.2.1` reçu. La v0.3.0
-  est compilée (1 041 997 octets) et testée côté hôte mais **pas encore flashée** ; sauvegarde
-  16 Mo re-vérifiée le 17/12 (`1159d5b4…`). Ne jamais écrire sur la Core Fire si elle
-  réapparaît sur le port.
+- **Flashs validés** : v0.2.0 le 17/12 vers 22:50, v0.2.1 vers 22:58, puis **v0.3.0 le 17/12
+  à 23:46** (1 048 576 octets à 0x10000, « Hash of data verified ») ; sauvegarde 16 Mo
+  re-vérifiée juste avant (`1159d5b4…`). Au premier boot de la v0.3.0, la NVS `companion`
+  étant vide, l'appareil démarre sur le portail captif `CONFIG WIFI`. Ne jamais écrire sur
+  la Core Fire si elle réapparaît sur le port.
 - **Wi-Fi / portail** : l'AP du portail ne sert qu'au provisionnement (WPA2 dérivé du MAC,
   NVS `companion`). Les secrets saisis par l'utilisateur restent sur l'appareil ; ne jamais
   les recopier dans `notes/` ni dans le dépôt. À valider sur matériel : portail captif,

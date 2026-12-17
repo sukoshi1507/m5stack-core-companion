@@ -4,11 +4,13 @@ Transformer l'appareil **noir** (M5Stack Core/Basic gen.1 sur base M5GO Bottom) 
 compagnon USB : un écran 320×240, trois boutons et dix LED branchés sur l'ordinateur, qui
 affiche le statut de la machine, la météo, les actualités et les messages d'OpenCode / Claude.
 
-> **État au 17/12/2026** — firmware **v0.3.0 compilé, en attente de flash** sur la Core
-> noire (l'appareil porte encore la v0.2.1). La v0.3.0 ajoute le visage couleur inspiré
-> d'Arale-chan, le lecteur de news plein écran, le mode Wi-Fi style MiSTer Monitor et la
-> bascule USB ↔ Wi-Fi. Compilation : 1 041 997 o de flash (33,1 %), 91 752 o de RAM
-> statique (17,2 %). Sauvegarde 16 Mo vérifiée (`1159d5b4…`).
+> **État au 17/12/2026** — firmware **v0.3.0 flashé sur la Core noire** à 23:46
+> (`Hash of data verified`, sauvegarde 16 Mo re-vérifiée `1159d5b4…`). La v0.3.0 ajoute le
+> visage couleur inspiré d'Arale-chan, le lecteur de news plein écran, le mode Wi-Fi style
+> MiSTer Monitor et la bascule USB ↔ Wi-Fi. Compilation : 1 041 997 o de flash (33,1 %),
+> 91 752 o de RAM statique (17,2 %). Au premier démarrage sans configuration, l'appareil
+> ouvre le portail captif `CONFIG WIFI` (voir « Mode Wi-Fi ») ; la validation matérielle
+> du visage, du lecteur et du Wi-Fi est en cours.
 
 ## Ce que fait le MVP
 
@@ -196,9 +198,10 @@ des broches et de la table de partitions est dans `docs/`.
 ## Limites actuelles
 
 - La v0.3.0 (visage Arale-chan, lecteur news, Wi-Fi style MiSTer Monitor, bascule USB ↔ Wi-Fi)
-  est **compilée et testée côté hôte (30 tests OK)** mais **pas encore flashée** : la Core
-  noire porte la v0.2.1. Le flash attend la reconnexion de l'appareil et l'accord explicite
-  de l'utilisateur, après vérification de la sauvegarde 16 Mo (SHA-256 vérifié le 17/12).
+  est **flashée sur la Core noire** (17/12, `Hash of data verified`) et testée côté hôte
+  (30 tests OK). La validation à l'œil sur matériel (visage, lecteur, portail, Wi-Fi) est en
+  cours. Sans configuration dans la NVS `companion`, le premier démarrage lance le portail
+  captif ; choisir « USB » dans le formulaire (ou y saisir le Wi-Fi) puis enregistrer.
 - En mode Wi-Fi, l'appareil **ne va pas sur Internet tout seul** : il interroge le pont
   Python sur le réseau local (météo, RSS et statut restent gérés par le PC). Un mode
   autonome sans pont (Wi-Fi + HTTP/TLS embarqué) reste en feuille de route.
