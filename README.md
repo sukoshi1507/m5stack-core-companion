@@ -4,19 +4,19 @@ Transformer l'appareil **noir** (M5Stack Core/Basic gen.1 sur base M5GO Bottom) 
 compagnon USB : un écran 320×240, trois boutons et dix LED branchés sur l'ordinateur, qui
 affiche le statut de la machine, la météo, les actualités et les messages d'OpenCode / Claude.
 
-> **État au 17/12/2026** — firmware **v0.3.0 flashé sur la Core noire** à 23:46
-> (`Hash of data verified`, sauvegarde 16 Mo re-vérifiée `1159d5b4…`). La v0.3.0 ajoute le
-> visage couleur inspiré d'Arale-chan, le lecteur de news plein écran, le mode Wi-Fi style
-> MiSTer Monitor et la bascule USB ↔ Wi-Fi. Compilation : 1 041 997 o de flash (33,1 %),
-> 91 752 o de RAM statique (17,2 %). Au premier démarrage sans configuration, l'appareil
-> ouvre le portail captif `CONFIG WIFI` (voir « Mode Wi-Fi ») ; la validation matérielle
-> du visage, du lecteur et du Wi-Fi est en cours.
+> **État au 18/12/2026** — firmware **v0.3.0 flashé sur la Core noire** (17/12 à 23:46, puis
+> reflash à 00:00 avec le visage kawaii et la césure du lecteur corrigée ; « Hash of data
+> verified », sauvegarde 16 Mo re-vérifiée `1159d5b4…`). La v0.3.0 ajoute le visage pastel
+> façon chibi, le lecteur de news plein écran, le mode Wi-Fi style MiSTer Monitor et la
+> bascule USB ↔ Wi-Fi. Compilation : 1 043 857 o de flash (33,2 %), 92 976 o de RAM
+> statique (17,5 %). Pont reconnecté, `hello fw=0.3.0` reçu ; validation matérielle du
+> visage, du lecteur et du Wi-Fi en cours.
 
 ## Ce que fait le MVP
 
 | Élément | Comportement |
 |---|---|
-| Écran par défaut | **Visage animé** 320×240 inspiré d'Arale-chan (Akira Toriyama) : visage rond couleur pêche, coupe au bol violette, grandes lunettes rondes, pin's étoile jaune, joues roses, clignements, regard qui vagabonde, respiration. Humeurs (`Happy`, `Angry`, `Sad`, `Doubt`, `Sleepy`, `Surprised`, `Neutral`). Rendu hors écran en canvas 8 bits RGB332 puis envoyé en une fois pour éviter le scintillement. |
+| Écran par défaut | **Visage animé kawaii** 320×240 façon chibi : cheveux rose pastel avec reflets, couettes et nœuds cyan, ahoge, immenses yeux pétillants (iris violet/cyan, grands reflets), cils, joues roses avec blush, nez minuscule, bouche « chat » ; clignements, regard qui vagabonde, respiration et étincelles animées. Humeurs (`Happy`, `Angry`, `Sad`, `Doubt`, `Sleepy`, `Surprised`, `Neutral`). Rendu hors écran en canvas 8 bits RGB332 puis envoyé en une fois pour éviter le scintillement. |
 | Bulles BD | À l'arrivée d'une notification agent ou quand des titres d'actualités changent : bulle style bande dessinée avec le titre / la une, et humeur associée (`ok` → sourire, `warn` → doute, `error` → colère). Aussi : « Coucou ! Connecte en USB/WiFi. », « Je rafraichis... », « Tout est a jour ! », « Me revoila ! », « Message efface ! », « Mode USB / WiFi MiSTer ». |
 | Pages de cartes | Visibles en appuyant sur A ou B : notifications agents, statut ordinateur, météo, actualités (une page par flux). |
 | Lecteur de news plein écran | Sur une carte actualités, A/B sélectionnent un titre (aux extrémités A/B changent de page). C court ouvre le lecteur : étoiles scintillantes, barres de cuivre animées, titre ambre, résumé blanc qui défile verticalement en douceur (~18 px/s), barre de progression, compteur d'articles. A/B passent à l'article précédent/suivant (boucle), C revient à la liste, C long efface la dernière notif agent. |
@@ -197,7 +197,7 @@ des broches et de la table de partitions est dans `docs/`.
 
 ## Limites actuelles
 
-- La v0.3.0 (visage Arale-chan, lecteur news, Wi-Fi style MiSTer Monitor, bascule USB ↔ Wi-Fi)
+- La v0.3.0 (visage kawaii, lecteur news, Wi-Fi style MiSTer Monitor, bascule USB ↔ Wi-Fi)
   est **flashée sur la Core noire** (17/12, `Hash of data verified`) et testée côté hôte
   (30 tests OK). La validation à l'œil sur matériel (visage, lecteur, portail, Wi-Fi) est en
   cours. Sans configuration dans la NVS `companion`, le premier démarrage lance le portail

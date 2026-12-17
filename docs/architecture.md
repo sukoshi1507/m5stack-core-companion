@@ -20,7 +20,7 @@
    ┌───────────────────── M5Stack Core noire ────────────────────┐
    │  UART0 / CH9102 ou client HTTP (WiFi), parseur tampon 13 Ko │
    │  cartes en RAM fixe + lecteur news (ArduinoJson, no PSRAM)  │
-   │  visage Arale-chan, cartes, lecteur plein écran 8bpp        │
+   │  visage kawaii, cartes, lecteur plein écran 8bpp            │
    │  M5GFX/ILI9342C 320×240, boutons, 10 LED SK6812             │
    │  portail captif AP WPA2 (provisionnement, NVS "companion")   │
    └──────────────────────────────────────────────────────────────┘
@@ -97,14 +97,16 @@
   terminée (visage : toutes les 70 ms, ~14 i/s) : supprime l'effacement/redessin plein
   écran qui scintillait. `gFaceFrameMode` (`rgb565`/`rgb332`/`direct`) et les stats mémoire
   sont exposés dans `hello`.
-- **Visage v0.3.0** : inspiré d'Arale-chan (Akira Toriyama) — visage rond pêche, coupe au bol
-  violette, grandes lunettes rondes cerclées de noir avec reflets, pin's étoile jaune, joues
-  roses, sourcils et bouche selon l'humeur. Le groupe descend sous les bulles (`gFaceDy`
-  lissé) ; le canvas étant à 256 couleurs, les dégradés sont simulés par aplats.
+- **Visage v0.3.0** : kawaii façon chibi — cheveux rose pastel, couettes avec nœuds cyan,
+  ahoge, immenses yeux pétillants (iris violet/cyan, grands reflets, cils), joues roses,
+  nez minuscule et bouche « chat » ; sourcils et bouche suivent l'humeur, étincelles
+  animées autour du visage. Le groupe descend sous les bulles (`gFaceDy` lissé) ; le canvas
+  étant à 256 couleurs, les dégradés sont simulés par aplats et les couleurs restent pastel.
 - **Cartes news et lecteur** : sur une carte `news`, les titres de `lines` sont surlignables
   (`gNewsSel`), A/B changent la sélection (et de page aux extrémités). C court ouvre le
-  lecteur : `wrapReaderText()` replie titre (180 car.) et corps (600 car.) pour la largeur
-  du canvas, `drawReader()` peint étoiles scintillantes, barres de cuivre, titre ambre et
+  lecteur : `wrapReaderText()` replie titre (180 car.) et corps (600 car.) **en pixels**
+  (`textWidth` de `Font2`) sur la largeur utile de 300 px, donc les lignes remplissent
+  l'écran au lieu de s'arrêter à un nombre fixe de caractères, `drawReader()` peint étoiles scintillantes, barres de cuivre, titre ambre et
   corps blanc qui défile à ~18 px/s ; la progression est en bas. A/B passent d'un article à
   l'autre, C ferme. Le lecteur est conservé à travers un `state` (même `id` de carte,
   articles mis à jour) et se ferme si la carte disparaît ; le timeout de 15 s est désactivé

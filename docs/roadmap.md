@@ -64,15 +64,15 @@ Note : le firmware Stack-chan actuel (`stack-chan/stack-chan`, Moddable/JS, MODs
 est une autre base, orientée CoreS3 avec servos ; il ne se greffe pas tel quel sur notre
 firmware Arduino C++ et notre pont USB. On reprend le rendu du visage, pas l'écosystème.
 
-## v0.3 — Visage Arale-chan, lecteur de news, mode Wi-Fi style MiSTer Monitor (flashé, validation en cours)
+## v0.3 — Visage kawaii, lecteur de news, mode Wi-Fi style MiSTer Monitor (flashé, validation en cours)
 
 Implémenté le 17/12/2026 après : « on peut refaire le visage ? plus joli inspiré de Arale
 chan de Akira Toriyama », « il faut pouvoir basculer en mode MiSTer_Monitor » et
 `chipster6502/MiSTer_monitor`.
 
-- [x] Visage v0.3.0 inspiré d'Arale-chan : coupe au bol violette, visage pêche, grandes
-      lunettes rondes, pin's étoile, joues roses, sourcils/bouche selon l'humeur ; rendu
-      canvas 8 bits conservé.
+- [x] Visage v0.3.0 kawaii : cheveux rose pastel, couettes et nœuds cyan, ahoge, grands
+      yeux pétillants (iris violet/cyan, reflets), joues roses, nez minuscule, bouche
+      « chat », étincelles animées ; sourcils/bouche selon l'humeur, canvas 8 bits conservé.
 - [x] Hôte : `items: [{title, body}]` (5 max, 180/600 car. ASCII) dans les cartes `news` ;
       résumés RSS/Atom nettoyés (HTML supprimé, HN converti en « Discussion Hacker News:
       N points, M commentaires »). `MAX_WIRE_BYTES = 12288`.
@@ -90,10 +90,12 @@ chan de Akira Toriyama », « il faut pouvoir basculer en mode MiSTer_Monitor »
       actif en réception.
 - [x] Compilation : 1 041 997 o de flash (33,1 %), 91 752 o de RAM statique (17,2 %) ;
       **30 tests hôtes OK**.
-- [x] Flashé la v0.3.0 sur la Core noire le 17/12 à 23:46 (1 048 576 octets à 0x10000,
-      « Hash of data verified ») après accord de l'utilisateur et re-vérification de la
-      sauvegarde (`1159d5b4…`). Pont relancé sur `/dev/ttyACM0` ; premier boot sur le
-      portail `CONFIG WIFI` (NVS `companion` vide), à configurer (USB ou Wi-Fi).
+- [x] Flashé la v0.3.0 sur la Core noire le 17/12 à 23:46, puis reflash le 18/12 à 00:00
+      avec le visage kawaii et la césure du lecteur corrigée (1 050 432 octets à 0x10000,
+      « Hash of data verified »), après accord de l'utilisateur et re-vérification de la
+      sauvegarde (`1159d5b4…`). Pont relancé, `hello fw=0.3.0` reçu.
+- [x] Lecteur : retour à la ligne en pixels sur toute la largeur utile (300 px) au lieu de
+      42 caractères fixes.
 - [ ] Valider sur matériel : nouveau visage, lecteur et défilement, portail Wi-Fi, NVS,
       reconnexion STA, `/state`/`/event`, confort des LED.
 
