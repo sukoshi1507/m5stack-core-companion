@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "m5stack-core-companion"
+version = "0.1.0"
+description = "Host bridge for the M5Stack Core USB companion display"
+requires-python = ">=3.10"
+dependencies = ["pyserial>=3.5"]
+
+[project.scripts]
+companion-bridge = "companion_bridge.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["companion_bridge*"]

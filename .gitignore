@@ -1,0 +1,20 @@
+# Firmware
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# Host Python
+host/.venv/
+host/**/__pycache__/
+host/**/*.pyc
+host/*.egg-info/
+host/build/
+host/dist/
+
+# Local configuration (may contain private coordinates/feeds)
+config.json
+*.local.json
+
+# Editor / OS
+.vscode/
+.DS_Store

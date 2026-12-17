@@ -1,0 +1,39 @@
+{
+  "port": "/dev/ttyACM0",
+  "baudrate": 115200,
+  "serial": {
+    "reconnect_seconds": 1.0,
+    "state_interval_seconds": 20.0,
+    "ping_interval_seconds": 5.0
+  },
+  "http": {
+    "enabled": true,
+    "host": "127.0.0.1",
+    "port": 8765
+  },
+  "status": {
+    "enabled": true,
+    "refresh_seconds": 30.0
+  },
+  "weather": {
+    "enabled": true,
+    "place": "Paris",
+    "latitude": null,
+    "longitude": null,
+    "refresh_seconds": 600.0,
+    "timeout_seconds": 5.0
+  },
+  "news": {
+    "enabled": true,
+    "refresh_seconds": 900.0,
+    "timeout_seconds": 5.0,
+    "feeds": [
+      {"name": "Hacker News", "url": "https://hnrss.org/frontpage"},
+      {"name": "Le Monde", "url": "https://www.lemonde.fr/rss/une.xml"}
+    ]
+  },
+  "agent": {
+    "card_ttl_seconds": 900.0,
+    "max_cards": 2
+  }
+}
