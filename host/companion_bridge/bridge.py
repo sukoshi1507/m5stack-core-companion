@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from .config import DEFAULT_CONFIG
 from .protocol import MAX_CARDS, Card, build_state
 from .providers import Provider, build_providers, default_http_get
-from .server import ControlServer
+from .server import ControlServer, DeviceServer
 from .store import CardStore
 
 
@@ -60,12 +60,15 @@ class Bridge:
         self.seq = 0
         self.cards: list[Card] = []
         self.last_state_mono = float("-inf")
+        self._state_lock = threading.Lock()
+        self._latest_state: dict | None = None
 
         self._events: queue.Queue[dict] = queue.Queue()
         self._dirty = threading.Event()
         self._dirty.set()
         self._stop = threading.Event()
         self.server: ControlServer | None = None
+        self.device_server: DeviceServer | None = None
         self._next_ping_id = 1
 
     # --- wiring -----------------------------------------------------------
@@ -124,13 +127,20 @@ class Bridge:
         self.cards = self.current_cards()
         self.seq += 1
         message = build_state(self.cards, self.seq, updated=self._clock())
-        self.logger.debug("state seq=%d cards=%d", self.seq, len(self.cards))
+        with self._state_lock:
+            self._latest_state = message
+        self.logger.debug("state seq=%d cards=%d", self.seq, len(message.get("cards", [])))
         ok = False
         if self.link is not None:
             ok = bool(self.link.send(message))
         self.last_state_mono = self._mono()
         self._dirty.clear()
         return ok
+
+    def latest_state(self) -> dict | None:
+        """Latest state snapshot for Wi-Fi clients (None before first push)."""
+        with self._state_lock:
+            return self._latest_state
 
     def handle_device_message(self, message: dict) -> None:
         mtype = message.get("type")
@@ -177,6 +187,22 @@ class Bridge:
         self.server = server
         return server
 
+    def start_device_http(self) -> DeviceServer | None:
+        cfg = self.config.get("device_http", {})
+        if not cfg.get("enabled", True):
+            return None
+        server = DeviceServer(
+            state_provider=self.latest_state,
+            on_event=self.enqueue_message,
+            host=str(cfg.get("host", "0.0.0.0")),
+            port=int(cfg.get("port", 8766)),
+            token=str(cfg.get("token", "") or ""),
+            logger=self.logger,
+        )
+        server.start()
+        self.device_server = server
+        return server
+
     def stop(self) -> None:
         self.request_stop()
 
@@ -186,6 +212,10 @@ class Bridge:
             self.start_http()
         except OSError as exc:
             self.logger.warning("HTTP control API unavailable: %s", exc)
+        try:
+            self.start_device_http()
+        except OSError as exc:
+            self.logger.warning("Device HTTP API unavailable: %s", exc)
 
         if self.link is None:
             from .serial_link import PrintLink
@@ -224,4 +254,7 @@ class Bridge:
             if self.server is not None:
                 self.server.stop()
                 self.server = None
+            if self.device_server is not None:
+                self.device_server.stop()
+                self.device_server = None
             self.logger.info("bridge stopped")

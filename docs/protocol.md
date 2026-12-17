@@ -1,19 +1,28 @@
-# Protocole série — Core Companion v0.1
+# Protocole — Core Companion v0.3.0
 
-Transport : USB série (CH9102 côté appareil), **115200 bauds, 8N1**, trames **NDJSON**
-(une ligne = un objet JSON ASCII terminé par `\n`). Les lignes non-JSON (logs de boot ROM)
-sont ignorées par le pont.
+Deux transports :
 
-Constantes firmware :
+- **USB série** (CH9102) : **115200 bauds, 8N1**, trames **NDJSON** (une ligne = un objet
+  JSON ASCII terminé par `\n`), dans les deux sens.
+- **Wi-Fi** (style MiSTer Monitor) : l'appareil interroge le pont en HTTP sur le LAN
+  (`GET /state?seq=n`, `POST /event`) ; voir la section « API HTTP appareil » plus bas.
+
+Les lignes non-JSON (logs de boot ROM) sont ignorées par le pont. Le câble USB reste
+utilisable en secours même quand le Wi-Fi est configuré.
+
+Constantes firmware (v0.3.0) :
 
 | Limite | Valeur |
 |---|---|
 | Cartes max | 8 (`kMaxCards`) |
 | Lignes par carte | 5 côté pont, 6 côté firmware |
 | Longueur ligne écran | 46 caractères (police `Font2`) |
-| Tampon de ligne firmware | 4096 octets |
-| Taille max d'une trame `state` | ~3900 octets |
-| Timeout hôte côté appareil | 30 s sans `state`/`ping` |
+| Articles par carte news | 5 (`kMaxNewsItems`) |
+| Titre / résumé d'article | 180 / 600 caractères ASCII |
+| Cartes news avec lecteur | 4 max (`kMaxNewsCards`, soit 20 articles en RAM) |
+| Tampon de ligne / réponse HTTP | 13 312 octets (`gLineBuf` partagé) |
+| Taille max d'une trame `state` | 12 288 octets (`MAX_WIRE_BYTES`) |
+| Timeout hôte côté appareil | 30 s sans `state`/`ping` (ou sans réponse HTTP) |
 
 ## Appareil → hôte
 
@@ -22,12 +31,14 @@ Constantes firmware :
 Envoyé au démarrage, puis toutes les 3 s tant qu'aucun hôte n'a parlé (ou après 30 s de silence).
 
 ```json
-{"type":"hello","fw":"0.2.1","device":"m5stack-core-basic","transport":"usb-serial","max_cards":8,"max_lines":6,"face_frame":"rgb332","heap_free":174236,"dma_largest":110580,"caps":["display","buttons","leds","avatar"]}
+{"type":"hello","fw":"0.3.0","device":"m5stack-core-basic","transport":"usb-serial","max_cards":8,"max_lines":6,"max_items":5,"face_frame":"rgb332","heap_free":123456,"dma_largest":60000,"caps":["display","buttons","leds","avatar","reader"]}
 ```
 
-`face_frame` indique le tampon hors écran du visage : `rgb565` (16 bits, si la RAM le permet),
-`rgb332` (8 bits, cas réel sans PSRAM) ou `direct` (repli sans canvas). `heap_free` et
-`dma_largest` sont des diagnostics mémoire facultatifs (octets), ignorables par le pont.
+`transport` vaut `usb-serial` ou `wifi-http` selon le mode actif. `max_items` et la
+capacité `reader` annoncent le lecteur de news. `face_frame` indique le tampon hors écran
+du visage : `rgb565` (16 bits, si la RAM le permet), `rgb332` (8 bits, cas réel sans
+PSRAM) ou `direct` (repli sans canvas). `heap_free` et `dma_largest` sont des diagnostics
+mémoire facultatifs (octets), ignorables par le pont.
 
 ### `event`
 
@@ -36,10 +47,13 @@ Envoyé au démarrage, puis toutes les 3 s tant qu'aucun hôte n'a parlé (ou ap
 {"type":"event","name":"action","id":"dismiss"}
 ```
 
-- `refresh` : appui court sur C → le pont force le rafraîchissement de tous les fournisseurs
-  puis renvoie un `state`.
+- `refresh` : appui court sur C sur le visage ou une carte non-news → le pont force le
+  rafraîchissement de tous les fournisseurs puis renvoie un `state`.
 - `dismiss` : appui long sur C → le pont efface la carte agent la plus récente puis renvoie
   un `state`.
+
+En Wi-Fi, les mêmes événements sont envoyés en JSON par `POST /event` (corps identique,
+en-tête `X-Companion-Token` si configuré).
 
 ### `pong`
 
@@ -70,12 +84,28 @@ Champs d'une carte :
 | `kind` | string | 15 car. | `status`, `weather`, `news`, `agent`, `clock`… |
 | `title` | string | 39 car. | Titre principal. |
 | `subtitle` | string | 47 car. | Sous-titre. |
-| `lines` | string[] | 5 × 63 car. | Corps, déjà replié à 46 caractères par le pont. |
+| `lines` | string[] | 5 × 63 car. | Corps / une par ligne. Pour une carte `news`, une ligne = un titre abrégé (46 car.). |
 | `footer` | string | 47 car. | Pied de carte (source, heure). |
 | `level` | `info`\|`ok`\|`warn`\|`error` | 7 car. | Pilote la couleur si `accent` absent. |
 | `accent` | string `#rrggbb` | 7 car. | Optionnel ; couleur d'accent. |
+| `items` | objet[] | 5 max | Optionnel (cartes `news`) : `{"title":"…","body":"…"}` ASCII, titre ≤ 180 car., corps ≤ 600 car. pour le lecteur plein écran. |
 
-Ordre de priorité (les dernières cartes sont retirées si la trame dépasse 3900 octets) :
+Exemple de carte news avec lecteur :
+
+```json
+{"id":"news-hacker-news","kind":"news","title":"Hacker News","subtitle":"Actualites",
+ "lines":["Premier titre ...","Deuxieme titre ..."],"footer":"Maj 22:21","level":"info",
+ "accent":"#ff9f43",
+ "items":[{"title":"Premier titre complet","body":"Resume nettoye du contenu RSS."},
+          {"title":"Deuxieme titre complet","body":""}]}
+```
+
+Le pont nettoie le HTML des descriptions RSS/Atom, replie en ASCII, garde jusqu'à 5
+articles par flux ; pour Hacker News (`Article URL:` / `Comments URL:`), le corps devient
+`Discussion Hacker News: N points, M commentaires`. Un article sans résumé garde un corps
+vide (l'écran affiche « Pas de resume disponible pour cet article. »).
+
+Ordre de priorité (les dernières cartes sont retirées si la trame dépasse 12 288 octets) :
 
 1. cartes agent (la plus récente d'abord, 2 max par défaut) ;
 2. `status` ;

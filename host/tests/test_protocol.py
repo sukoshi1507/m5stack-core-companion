@@ -3,7 +3,11 @@ import unittest
 
 from companion_bridge.protocol import (
     MAX_CARDS,
+    MAX_NEWS_ITEMS,
     MAX_WIRE_BYTES,
+    NEWS_BODY_CHARS,
+    NEWS_TITLE_CHARS,
+    NewsItem,
     ascii_fold,
     build_state,
     make_card,
@@ -63,6 +67,22 @@ class ProtocolTests(unittest.TestCase):
         wire = card.to_wire()
         self.assertEqual(wire["lines"], ["un", "deux"])
         self.assertEqual(wire["accent"], "#aabbcc")
+
+    def test_card_items_are_ascii_and_bounded(self):
+        items = [
+            NewsItem(title="Titre " + str(i) + " " + "é" * 30, body="Corps " + "x" * (NEWS_BODY_CHARS + 50))
+            for i in range(MAX_NEWS_ITEMS + 2)
+        ]
+        card = make_card("news", "news", "Flux", lines=["Une"], items=items)
+        wire = card.to_wire()
+        self.assertEqual(len(wire["items"]), MAX_NEWS_ITEMS)
+        for item in wire["items"]:
+            self.assertLessEqual(len(item["title"]), NEWS_TITLE_CHARS)
+            self.assertLessEqual(len(item["body"]), NEWS_BODY_CHARS)
+            item["title"].encode("ascii")
+            item["body"].encode("ascii")
+        self.assertTrue(wire["items"][0]["title"].startswith("Titre 0 "))
+        self.assertNotIn("items", make_card("x", "status", "Sans").to_wire())
 
     def test_build_state_caps_cards_and_byte_size(self):
         cards = [make_card(f"c{i}", "news", f"Titre {i}", "contenu " * 20) for i in range(20)]

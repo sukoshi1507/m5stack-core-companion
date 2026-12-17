@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 import socket
 import time
 import urllib.parse
@@ -11,7 +12,15 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
-from .protocol import Card, LINE_WIDTH, make_card, truncate_ascii
+from .protocol import (
+    Card,
+    LINE_WIDTH,
+    NEWS_BODY_CHARS,
+    NEWS_TITLE_CHARS,
+    NewsItem,
+    make_card,
+    truncate_ascii,
+)
 
 USER_AGENT = "m5stack-core-companion/0.1 (local USB bridge)"
 
@@ -193,8 +202,40 @@ class WeatherProvider(Provider):
         )
 
 
-def parse_feed_titles(raw: bytes) -> list[str]:
-    """Extract item titles from RSS 2.0, RSS 1.0/RDF and Atom feeds."""
+_TAG_RE = re.compile(r"<[^>]+>")
+_HN_POINTS_RE = re.compile(r"\bPoints:\s*(\d+)")
+_HN_COMMENTS_RE = re.compile(r"#\s*Comments:\s*(\d+)")
+
+
+def strip_html(raw: str) -> str:
+    """Turn an RSS description/content fragment into plain text."""
+    text = html.unescape(raw or "")
+    text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", text)
+    text = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</li>|</h[1-6]>", " ", text)
+    text = _TAG_RE.sub(" ", text)
+    text = html.unescape(text)
+    return " ".join(text.split())
+
+
+def _feed_item_body(title: str, raw: str) -> str:
+    """Clean a feed summary; keep Hacker News metadata readable."""
+    text = strip_html(raw)
+    if not text or text == title:
+        return ""
+    if "Article URL:" in text and "Comments URL:" in text:
+        points = _HN_POINTS_RE.search(text)
+        comments = _HN_COMMENTS_RE.search(text)
+        parts: list[str] = []
+        if points:
+            parts.append(f"{points.group(1)} points")
+        if comments:
+            parts.append(f"{comments.group(1)} commentaires")
+        return "Discussion Hacker News" + (": " + ", ".join(parts) if parts else "")
+    return text
+
+
+def parse_feed_items(raw: bytes) -> list[NewsItem]:
+    """Extract items (title + summary/content) from RSS 2.0, RSS 1.0/RDF and Atom."""
     try:
         root = ET.fromstring(raw)
     except ET.ParseError:
@@ -202,28 +243,37 @@ def parse_feed_titles(raw: bytes) -> list[str]:
         text = "".join(ch for ch in text if ch in "\t\n\r" or ord(ch) >= 0x20)
         root = ET.fromstring(text)
 
-    titles: list[str] = []
+    items: list[NewsItem] = []
     seen: set[str] = set()
     for element in root.iter():
         tag = element.tag.rsplit("}", 1)[-1].lower() if isinstance(element.tag, str) else ""
         if tag not in ("item", "entry"):
             continue
-        title_el = None
+        fields: dict[str, str] = {}
         for child in element:
             child_tag = child.tag.rsplit("}", 1)[-1].lower() if isinstance(child.tag, str) else ""
-            if child_tag == "title":
-                title_el = child
-                break
-        if title_el is None:
+            if child_tag in ("title", "description", "summary", "content", "encoded") and child_tag not in fields:
+                fields[child_tag] = "".join(child.itertext())
+        title = " ".join(html.unescape(fields.get("title", "")).split())
+        if not title or title in seen:
             continue
-        title = html.unescape("".join(title_el.itertext()))
-        title = " ".join(title.split())
-        if title and title not in seen:
-            seen.add(title)
-            titles.append(title)
-        if len(titles) >= 12:
+        seen.add(title)
+        body = ""
+        for key in ("description", "summary", "encoded", "content"):
+            candidate = fields.get(key, "")
+            if candidate:
+                body = _feed_item_body(title, candidate)
+                if body:
+                    break
+        items.append(NewsItem(title=title, body=body[:NEWS_BODY_CHARS]))
+        if len(items) >= 12:
             break
-    return titles
+    return items
+
+
+def parse_feed_titles(raw: bytes) -> list[str]:
+    """Extract item titles from RSS 2.0, RSS 1.0/RDF and Atom feeds."""
+    return [item.title for item in parse_feed_items(raw)]
 
 
 def _slug(text: str) -> str:
@@ -251,17 +301,26 @@ class NewsProvider(Provider):
             name = str(feed.get("name") or "Actualites")
             url = str(feed["url"])
             try:
-                titles = parse_feed_titles(self._http_get(url, self.timeout))
-                if not titles:
+                feed_items = parse_feed_items(self._http_get(url, self.timeout))
+                if not feed_items:
                     raise RuntimeError("flux vide")
-                # One headline per line: truncate to the line width with "...".
-                lines = [truncate_ascii(title, LINE_WIDTH) for title in titles[:5]]
+                selected = feed_items[:5]
+                # One headline per line (truncated for the card); full text for the reader.
+                lines = [truncate_ascii(item.title, LINE_WIDTH) for item in selected]
+                reader_items = [
+                    NewsItem(
+                        title=truncate_ascii(item.title, NEWS_TITLE_CHARS),
+                        body=truncate_ascii(item.body, NEWS_BODY_CHARS),
+                    )
+                    for item in selected
+                ]
                 cards.append(
                     make_card(
                         f"news-{_slug(name)}",
                         "news",
                         name,
                         lines=lines,
+                        items=reader_items,
                         subtitle="Actualites",
                         footer=f"Maj {stamp}",
                         level="info",

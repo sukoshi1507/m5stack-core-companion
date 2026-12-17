@@ -1,14 +1,20 @@
-// M5Stack Core (Basic gen.1) + M5GO Bottom — USB companion firmware (v0.2)
+// M5Stack Core (Basic gen.1) + M5GO Bottom — companion firmware (v0.3)
 //
-// USB serial (CH9102, UART0) carries newline-delimited JSON at 115200 baud.
-// The host bridge sends full snapshots of cards; the device renders them and
-// reports button actions back. Default view is an interactive face (avatar)
-// with comic-style speech bubbles; A/B open the card pages. See docs/protocol.md.
+// Transport: USB serial (CH9102, UART0) NDJSON at 115200 baud, or Wi-Fi
+// (ESP32 STA polls the host bridge HTTP device API; captive portal config in
+// NVS). The host bridge sends full snapshots of cards; the device renders them,
+// reports button actions and opens a full-screen news reader. Default view is
+// an interactive face (avatar) with comic-style speech bubbles; A/B open the
+// card pages. See docs/protocol.md.
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <M5Unified.h>
 #include <Adafruit_NeoPixel.h>
+#include <DNSServer.h>
+#include <Preferences.h>
+#include <WebServer.h>
+#include <WiFi.h>
 #include <esp_heap_caps.h>
 #include <ctype.h>
 #include <math.h>
@@ -17,11 +23,11 @@
 
 namespace {
 
-constexpr char kFwVersion[] = "0.2.1";
+constexpr char kFwVersion[] = "0.3.0";
 constexpr uint8_t kDisplayRotation = 0;  // landscape 320x240, buttons at the bottom
 constexpr int kMaxCards = 8;
 constexpr int kMaxLines = 6;
-constexpr size_t kLineBufSize = 4096;
+constexpr size_t kLineBufSize = 13312;
 
 constexpr uint32_t kHostTimeoutMs = 30000;
 constexpr uint32_t kHelloIntervalMs = 3000;
@@ -33,6 +39,19 @@ constexpr int kBubbleLineChars = 36;
 constexpr int kBubbleMaxLines = 4;
 constexpr int kBubbleQueueSize = 6;
 constexpr uint32_t kBubbleQueueTtlMs = 25000;
+
+// News reader (full text sent alongside news cards in the state snapshot).
+constexpr int kMaxNewsItems = 5;
+constexpr int kNewsTitleChars = 180;
+constexpr int kNewsBodyChars = 600;
+constexpr int kMaxNewsCards = 4;
+constexpr int kReaderLineChars = 42;
+constexpr int kReaderMaxLines = 36;
+constexpr int kReaderLineH = 17;
+constexpr int kReaderViewY = 28;
+constexpr int kReaderViewH = 176;
+constexpr uint32_t kReaderFrameMs = 40;
+constexpr float kReaderScrollPxPerMs = 0.018f;  // ~18 px/s
 
 // Palette (24-bit RGB, converted to RGB565 at draw time).
 constexpr uint32_t kColBg = 0x0B0F14;
@@ -85,15 +104,76 @@ struct BubbleMsg {
   uint32_t expiresMs;
 };
 
+struct NewsItem {
+  char title[kNewsTitleChars + 1];
+  char body[kNewsBodyChars + 1];
+};
+
 Card gCards[kMaxCards];
 Card gIncoming[kMaxCards];
 int gCardCount = 0;
 int gActiveIndex = 0;
 char gActiveId[24] = {0};
 
+NewsItem gNewsItems[kMaxNewsCards][kMaxNewsItems];
+uint8_t gNewsCounts[kMaxNewsCards] = {0};
+int8_t gCardNewsSlot[kMaxCards];
+int8_t gIncomingNewsSlot[kMaxCards];
+
 bool gOnAvatar = true;  // page 0 = face, pages 1..N = cards
+bool gReaderOpen = false;
+uint8_t gNewsSel = 0;
+uint8_t gReaderItem = 0;
 uint32_t gLastNavMs = 0;
 uint32_t gLastAvatarDrawMs = 0;
+
+// Full-screen news reader state.
+char gReaderLines[kReaderMaxLines][kReaderLineChars + 2];
+uint16_t gReaderLineY[kReaderMaxLines];
+uint8_t gReaderTitleLines = 0;
+uint8_t gReaderTotalLines = 0;
+uint16_t gReaderContentH = 0;
+uint16_t gReaderTitleEndY = 0;
+uint16_t gReaderMaxScroll = 0;
+float gReaderScroll = 0.0f;
+uint32_t gReaderStartMs = 0;
+uint32_t gLastReaderDrawMs = 0;
+
+// Wi-Fi transport and captive portal configuration (NVS namespace "companion").
+bool gWifiConfigured = false;
+bool gModeWifi = true;   // selected transport mode: WiFi (MiSTer-style) vs USB
+bool gWifiMode = false;  // WiFi stack active (STA polling the host bridge)
+bool gWifiConnected = false;
+bool gPortalActive = false;
+bool gPortalRoutes = false;
+String gWifiSsid;
+String gWifiPass;
+String gBridgeHost;
+String gBridgeToken;
+uint16_t gBridgePort = 8766;
+Preferences gPrefs;
+WebServer gPortalServer(80);
+DNSServer gDnsServer;
+WiFiClient gHttpClient;
+uint8_t gHttpState = 0;  // 0 idle, 1 receiving state response, 2 receiving event response
+bool gHttpIsEvent = false;
+int gLastHttpStatus = 0;
+size_t gHttpLen = 0;
+uint32_t gHttpStartMs = 0;
+uint32_t gLastWifiPollMs = 0;
+uint32_t gWifiConnectStartMs = 0;
+uint32_t gWifiDownSinceMs = 0;
+uint32_t gLastWifiSeq = 0;
+uint32_t gPortalRetryMs = 0;
+uint32_t gPortalRebootAtMs = 0;
+uint8_t gHttpFailCount = 0;
+char gPendingEvent[16] = {0};
+char gApSsid[32] = {0};
+char gApPass[32] = {0};
+uint32_t gLastSplashDrawMs = 0;
+uint32_t gComboStartMs = 0;
+uint32_t gSuppressInputsUntilMs = 0;
+bool gComboDone = false;
 
 bool gDirty = true;
 bool gHostSeen = false;
@@ -128,6 +208,7 @@ uint32_t gBubbleStartMs = 0;
 
 bool gRefreshPending = false;
 uint32_t gRefreshPendingMs = 0;
+uint32_t gLastSerialStateMs = 0;
 
 bool gBacklightOn = true;
 uint8_t gBrightness = 200;  // 0..255
@@ -305,9 +386,10 @@ void sendHello() {
   out["type"] = "hello";
   out["fw"] = kFwVersion;
   out["device"] = "m5stack-core-basic";
-  out["transport"] = "usb-serial";
+  out["transport"] = gWifiMode ? "wifi-http" : "usb-serial";
   out["max_cards"] = kMaxCards;
   out["max_lines"] = kMaxLines;
+  out["max_items"] = kMaxNewsItems;
   out["face_frame"] = gFaceFrameMode;
   out["heap_free"] = (uint32_t)esp_get_free_heap_size();
   out["dma_largest"] = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_DMA);
@@ -316,6 +398,7 @@ void sendHello() {
   caps.add("buttons");
   caps.add("leds");
   caps.add("avatar");
+  caps.add("reader");
   sendJson(out);
 }
 
@@ -347,9 +430,15 @@ bool hostOnline(uint32_t now) {
   return gHostSeen && (uint32_t)(now - gLastHostMs) < kHostTimeoutMs;
 }
 
+const char* linkTag() {
+  return gWifiConnected ? "WIFI" : "USB";
+}
+
 void handleState(JsonDocument& doc) {
   const uint32_t now = millis();
   int count = 0;
+  int newsSlotCount = 0;
+  memset(gIncomingNewsSlot, -1, sizeof(gIncomingNewsSlot));
   JsonArrayConst cards = doc["cards"].as<JsonArrayConst>();
   for (JsonObjectConst c : cards) {
     if (count >= kMaxCards) break;
@@ -376,6 +465,22 @@ void handleState(JsonDocument& doc) {
       if (s == nullptr) continue;
       copyField(d.lines[d.lineCount], sizeof(d.lines[0]), s);
       d.lineCount++;
+    }
+
+    if (strcmp(d.kind, "news") == 0 && newsSlotCount < kMaxNewsCards) {
+      const int slot = newsSlotCount++;
+      gIncomingNewsSlot[count] = (int8_t)slot;
+      uint8_t ic = 0;
+      JsonArrayConst items = c["items"].as<JsonArrayConst>();
+      for (JsonVariantConst it : items) {
+        if (ic >= kMaxNewsItems) break;
+        NewsItem& ni = gNewsItems[slot][ic];
+        memset(&ni, 0, sizeof(ni));
+        copyJsonString(ni.title, sizeof(ni.title), it["title"]);
+        copyJsonString(ni.body, sizeof(ni.body), it["body"]);
+        ic++;
+      }
+      gNewsCounts[slot] = ic;
     }
     count++;
   }
@@ -448,6 +553,7 @@ void handleState(JsonDocument& doc) {
 
   for (int i = 0; i < count; ++i) gCards[i] = gIncoming[i];
   gCardCount = count;
+  memcpy(gCardNewsSlot, gIncomingNewsSlot, sizeof(gCardNewsSlot));
 
   int newIndex = 0;
   if (gCardCount > 0) {
@@ -468,12 +574,15 @@ void handleState(JsonDocument& doc) {
   if (firstState) {
     gHadState = true;
     gOnAvatar = true;
+    gNewsSel = 0;
+    gReaderOpen = false;
     gLastNavMs = now;
-    enqueueBubble("Coucou ! Connecte en USB.", MOOD_HAPPY, kGreetingMs, now, true);
+    enqueueBubble(gWifiConnected ? "Coucou ! Connecte en WiFi." : "Coucou ! Connecte en USB.", MOOD_HAPPY, kGreetingMs, now, true);
   } else if (agentIndex >= 0) {
     // Agent notification: jump to the face and show it as a speech bubble.
     enqueueBubble(agentText, agentMood, 7000, now, true);
     gOnAvatar = true;
+    gReaderOpen = false;
     gLastNavMs = now;
     if (agentIndex < gCardCount) {
       gActiveIndex = agentIndex;
@@ -485,7 +594,27 @@ void handleState(JsonDocument& doc) {
     }
   }
 
-  if (gCardCount == 0) gOnAvatar = true;
+  const bool activeIdSame = previousId[0] != '\0' && gCardCount > 0 &&
+                            strcmp(gCards[gActiveIndex].id, previousId) == 0;
+  if (gReaderOpen && (firstState || agentIndex >= 0 || newsChanged || !activeIdSame)) {
+    gReaderOpen = false;
+  }
+  if (gCardCount > 0) {
+    const Card& active = gCards[gActiveIndex];
+    const int slot = gCardNewsSlot[gActiveIndex];
+    const int itemCount = (strcmp(active.kind, "news") == 0 && slot >= 0) ? (int)gNewsCounts[slot] : 0;
+    if (itemCount > 0) {
+      if (gNewsSel >= itemCount) gNewsSel = (uint8_t)(itemCount - 1);
+      if (gReaderOpen && gReaderItem >= itemCount) gReaderOpen = false;
+    } else {
+      gNewsSel = 0;
+      gReaderOpen = false;
+    }
+  } else {
+    gNewsSel = 0;
+    gReaderOpen = false;
+    gOnAvatar = true;
+  }
   gDirty = true;
 }
 
@@ -500,6 +629,7 @@ void handleLine(const char* line) {
   if (strcmp(type, "state") == 0) {
     gLastHostMs = millis();
     gHostSeen = true;
+    gLastSerialStateMs = gLastHostMs;
     handleState(doc);
   } else if (strcmp(type, "ping") == 0) {
     gLastHostMs = millis();
@@ -536,6 +666,454 @@ void pollSerial() {
   }
 }
 
+// --- Wi-Fi transport and captive portal ------------------------------------
+
+void abortHttp();
+void startPortal();
+void startWifiSta();
+
+void loadWifiConfig() {
+  gPrefs.begin("companion", true);
+  gWifiSsid = gPrefs.getString("ssid", "");
+  gWifiPass = gPrefs.getString("pass", "");
+  gBridgeHost = gPrefs.getString("host", "");
+  gBridgeToken = gPrefs.getString("token", "");
+  const String mode = gPrefs.getString("mode", "");
+  uint16_t port = gPrefs.getUShort("port", 8766);
+  gPrefs.end();
+  if (port == 0) port = 8766;
+  gBridgePort = port;
+  gWifiConfigured = gWifiSsid.length() > 0 && gBridgeHost.length() > 0;
+  if (mode == "usb") gModeWifi = false;
+  else if (mode == "wifi") gModeWifi = true;
+  else gModeWifi = true;  // first boot: propose WiFi setup unless told otherwise
+}
+
+void saveTransportMode() {
+  gPrefs.begin("companion", false);
+  gPrefs.putString("mode", gModeWifi ? "wifi" : "usb");
+  gPrefs.end();
+}
+
+void toggleTransportMode(uint32_t now) {
+  if (gModeWifi) {
+    // Switch to plain USB companion mode.
+    gModeWifi = false;
+    saveTransportMode();
+    gWifiMode = false;
+    gWifiConnected = false;
+    gPendingEvent[0] = '\0';
+    abortHttp();
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    gReaderOpen = false;
+    gOnAvatar = true;
+    gLastNavMs = now;
+    gDirty = true;
+    enqueueBubble("Mode USB", MOOD_HAPPY, 2500, now, true);
+  } else {
+    // Switch to WiFi (MiSTer Monitor style) mode.
+    gModeWifi = true;
+    saveTransportMode();
+    gReaderOpen = false;
+    gOnAvatar = true;
+    gLastNavMs = now;
+    if (!gWifiConfigured) {
+      startPortal();
+    } else {
+      startWifiSta();
+      gDirty = true;
+      enqueueBubble("Mode WiFi MiSTer", MOOD_HAPPY, 3000, now, true);
+    }
+  }
+}
+
+String htmlEscape(const String& in) {
+  String out;
+  out.reserve(in.length() + 8);
+  for (size_t i = 0; i < in.length(); ++i) {
+    const char c = in[i];
+    if (c == '&') out += F("&amp;");
+    else if (c == '<') out += F("&lt;");
+    else if (c == '>') out += F("&gt;");
+    else if (c == '"') out += F("&quot;");
+    else if (c == '\'') out += F("&#39;");
+    else out += c;
+  }
+  return out;
+}
+
+void computeApCredentials() {
+  const uint64_t mac = ESP.getEfuseMac();
+  const uint16_t a = (uint16_t)(mac & 0xFFFF);
+  const uint16_t b = (uint16_t)((mac >> 16) & 0xFFFF);
+  snprintf(gApSsid, sizeof(gApSsid), "CoreCompanion-%04X", a);
+  snprintf(gApPass, sizeof(gApPass), "core-%04X%04X", a, b);
+}
+
+void drawPortalScreen() {
+  auto& d = M5.Display;
+  const uint16_t bg = rgb565(kColBg);
+  d.startWrite();
+  d.fillScreen(bg);
+  d.setTextSize(1);
+  d.setTextDatum(top_left);
+  d.setFont(&fonts::Font2);
+  d.setTextColor(rgb565(kColAmber), bg);
+  d.drawString("CONFIG WIFI", 12, 10);
+  d.drawFastHLine(12, 30, d.width() - 24, rgb565(kColLine));
+
+  d.setFont(&fonts::Font0);
+  d.setTextColor(rgb565(kColText), bg);
+  d.drawString("1. Connectez-vous au reseau :", 12, 42);
+  d.setTextColor(rgb565(kColWhite), bg);
+  d.drawString(gApSsid, 22, 58);
+  d.setTextColor(rgb565(kColMuted), bg);
+  d.drawString("Cle :", 12, 76);
+  d.setTextColor(rgb565(kColWhite), bg);
+  d.drawString(gApPass, 52, 76);
+
+  d.setTextColor(rgb565(kColText), bg);
+  d.drawString("2. Ouvrez http://192.168.4.1", 12, 102);
+  d.setTextColor(rgb565(kColMuted), bg);
+  d.drawString("(portail captif automatique)", 22, 118);
+
+  d.setTextColor(rgb565(kColText), bg);
+  d.drawString("3. Renseignez WiFi + pont :", 12, 144);
+  d.drawString("IP du PC, port 8766, jeton", 22, 160);
+
+  d.setTextColor(rgb565(kColAmber), bg);
+  d.drawString("Enregistrer -> redemarrage auto", 12, 194);
+  d.setTextColor(rgb565(kColDim), bg);
+  d.drawString("Configuration stockee dans cet appareil", 12, 216);
+  d.endWrite();
+}
+
+void setupPortalRoutes() {
+  if (gPortalRoutes) return;
+  gPortalRoutes = true;
+
+  gPortalServer.on("/", HTTP_GET, []() {
+    String page;
+    page.reserve(3600);
+    page += F("<!doctype html><html><head><meta charset=utf-8>");
+    page += F("<meta name=viewport content=\"width=device-width,initial-scale=1\">");
+    page += F("<title>Core Companion</title><style>");
+    page += F("body{font-family:sans-serif;background:#0b0f14;color:#e8eef7;margin:0;padding:18px}");
+    page += F("label{display:block;margin:12px 0 4px;color:#8a98ad}");
+    page += F("input{width:100%;box-sizing:border-box;padding:10px;border-radius:6px;border:1px solid #2a3a4d;background:#111821;color:#e8eef7}");
+    page += F("button{margin-top:18px;width:100%;padding:12px;border:0;border-radius:6px;background:#ff9f43;color:#111;font-weight:bold;font-size:16px}");
+    page += F("h1{font-size:20px;color:#ff9f43}small{color:#8a98ad}</style></head><body>");
+    page += F("<h1>Core Companion</h1><form method=post action=/save>");
+    page += F("<label>Reseau WiFi (SSID)</label><input name=ssid value=\"");
+    page += htmlEscape(gWifiSsid);
+    page += F("\" maxlength=32 required>");
+    page += F("<label>Mot de passe WiFi</label><input name=pass type=password maxlength=63 placeholder=\"(inchange si vide)\">");
+    page += F("<label>IP du pont (PC)</label><input name=host value=\"");
+    page += htmlEscape(gBridgeHost);
+    page += F("\" maxlength=64 placeholder=\"192.168.1.10\" required>");
+    page += F("<label>Port du pont</label><input name=port type=number min=1 max=65535 value=\"");
+    page += String(gBridgePort);
+    page += F("\">");
+    page += F("<label>Jeton (X-Companion-Token)</label><input name=token value=\"");
+    page += htmlEscape(gBridgeToken);
+    page += F("\" maxlength=64 placeholder=\"jeton optionnel\">");
+    page += F("<label>Mode</label><select name=mode style=\"width:100%;padding:10px;border-radius:6px;border:1px solid #2a3a4d;background:#111821;color:#e8eef7\">");
+    if (gModeWifi) page += F("<option value=wifi selected>WiFi (style MiSTer Monitor)</option><option value=usb>USB (cable, pont local)</option>");
+    else page += F("<option value=usb selected>USB (cable, pont local)</option><option value=wifi>WiFi (style MiSTer Monitor)</option>");
+    page += F("</select>");
+    page += F("<button type=submit>Enregistrer et redemarrer</button></form>");
+    page += F("<p><small>Les identifiants WiFi sont stockes uniquement dans la NVS dediee de cet appareil (namespace companion).</small></p>");
+    page += F("</body></html>");
+    gPortalServer.send(200, "text/html; charset=utf-8", page);
+  });
+
+  gPortalServer.on("/save", HTTP_POST, []() {
+    String ssid = gPortalServer.arg("ssid");
+    ssid.trim();
+    String pass = gPortalServer.arg("pass");
+    String host = gPortalServer.arg("host");
+    host.trim();
+    String token = gPortalServer.arg("token");
+    token.trim();
+    const String mode = gPortalServer.arg("mode");
+    const bool wifiMode = (mode != "usb");
+    const long port = (long)gPortalServer.arg("port").toInt();
+    bool ok = true;
+    if (ssid.length() > 32) ok = false;
+    if (pass.length() > 63 || (pass.length() > 0 && pass.length() < 8)) ok = false;
+    if (host.length() > 64) ok = false;
+    if (token.length() > 64) ok = false;
+    if (wifiMode && (ssid.length() == 0 || host.length() == 0)) ok = false;
+    if (port < 1 || port > 65535) ok = false;
+    if (!ok) {
+      gPortalServer.send(400, "text/html; charset=utf-8",
+                         F("<!doctype html><meta charset=utf-8><body style=\"font-family:sans-serif;background:#0b0f14;color:#e8eef7;padding:18px\"><h3>Champs invalides</h3><p>SSID et IP obligatoires, mot de passe WiFi 8 a 63 caracteres (ou vide), port 1-65535.</p><a style=\"color:#ff9f43\" href=/>Retour</a></body>"));
+      return;
+    }
+    if (pass.length() == 0 && ssid == gWifiSsid) pass = gWifiPass;
+
+    gPrefs.begin("companion", false);
+    gPrefs.putString("ssid", ssid);
+    gPrefs.putString("pass", pass);
+    gPrefs.putString("host", host);
+    gPrefs.putString("token", token);
+    gPrefs.putUShort("port", (uint16_t)port);
+    gPrefs.putString("mode", wifiMode ? "wifi" : "usb");
+    gPrefs.end();
+
+    gWifiSsid = ssid;
+    gWifiPass = pass;
+    gBridgeHost = host;
+    gBridgeToken = token;
+    gBridgePort = (uint16_t)port;
+    gModeWifi = wifiMode;
+    gPortalRebootAtMs = millis() + 1500;
+    gPortalServer.send(200, "text/html; charset=utf-8",
+                       F("<!doctype html><meta charset=utf-8><body style=\"font-family:sans-serif;background:#0b0f14;color:#e8eef7;padding:18px\"><h3>Configuration enregistree</h3><p>L'appareil redemarre et se connecte au WiFi.</p></body>"));
+  });
+
+  gPortalServer.onNotFound([]() {
+    gPortalServer.sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/", true);
+    gPortalServer.send(302, "text/plain", "");
+  });
+}
+
+void startPortal() {
+  if (gPortalActive) return;
+  gWifiMode = false;
+  gWifiConnected = false;
+  computeApCredentials();
+  WiFi.disconnect();
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(gApSsid, gApPass);
+  delay(80);
+  const IPAddress apIp = WiFi.softAPIP();
+  gDnsServer.start(53, "*", apIp);
+  setupPortalRoutes();
+  gPortalServer.begin();
+  gPortalActive = true;
+  gPortalRebootAtMs = 0;
+  drawPortalScreen();
+  gDirty = true;
+}
+
+void servicePortal(uint32_t now) {
+  if (!gPortalActive) return;
+  gDnsServer.processNextRequest();
+  gPortalServer.handleClient();
+  if (gPortalRebootAtMs != 0 && (int32_t)(now - gPortalRebootAtMs) >= 0) {
+    Serial.flush();
+    delay(50);
+    ESP.restart();
+  }
+}
+
+void drawWifiSplash(uint32_t now) {
+  auto& d = M5.Display;
+  const uint16_t bg = rgb565(kColBg);
+  d.startWrite();
+  d.fillScreen(bg);
+  d.setTextSize(1);
+  d.setTextDatum(top_center);
+  d.setFont(&fonts::Font2);
+  d.setTextColor(rgb565(kColBlue), bg);
+  d.drawString("CORE COMPANION", d.width() / 2, 54);
+  d.setFont(&fonts::Font0);
+  d.setTextColor(rgb565(kColText), bg);
+  d.drawString("Connexion WiFi...", d.width() / 2, 96);
+  d.setTextColor(rgb565(kColMuted), bg);
+  d.drawString(gWifiSsid, d.width() / 2, 116);
+  char bridge[80];
+  snprintf(bridge, sizeof(bridge), "Pont: %s:%u", gBridgeHost.c_str(), (unsigned)gBridgePort);
+  d.drawString(bridge, d.width() / 2, 132);
+  const int dots = (int)((now / 350) % 4);
+  char dotbuf[5] = {0};
+  for (int i = 0; i < dots; ++i) dotbuf[i] = '.';
+  d.drawString(dotbuf, d.width() / 2, 160);
+  d.setTextColor(rgb565(kColDim), bg);
+  d.drawString("Portail WiFi de secours apres 25 s", d.width() / 2, 210);
+  d.setTextDatum(top_left);
+  d.endWrite();
+}
+
+void startWifiSta() {
+  gWifiMode = true;
+  gWifiConnected = false;
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(gWifiSsid.c_str(), gWifiPass.c_str());
+  gWifiConnectStartMs = millis();
+  gWifiDownSinceMs = gWifiConnectStartMs;
+}
+
+void abortHttp() {
+  if (gHttpState != 0) {
+    gHttpClient.stop();
+    gHttpState = 0;
+  }
+  gHttpLen = 0;
+}
+
+void startHttpGet(uint32_t now) {
+  if (!gHttpClient.connect(gBridgeHost.c_str(), gBridgePort, 250)) {
+    gHttpFailCount = (gHttpFailCount < 250) ? (uint8_t)(gHttpFailCount + 1) : 250;
+    gLastWifiPollMs = now;
+    return;
+  }
+  gHttpClient.printf("GET /state?seq=%lu HTTP/1.0\r\nHost: %s:%u\r\nConnection: close\r\n",
+                     (unsigned long)gLastWifiSeq, gBridgeHost.c_str(), (unsigned)gBridgePort);
+  if (gBridgeToken.length() > 0) gHttpClient.printf("X-Companion-Token: %s\r\n", gBridgeToken.c_str());
+  gHttpClient.print("\r\n");
+  gHttpLen = 0;
+  gHttpStartMs = now;
+  gHttpIsEvent = false;
+  gHttpState = 1;
+}
+
+void startHttpPost(uint32_t now, const char* eventId) {
+  if (!gHttpClient.connect(gBridgeHost.c_str(), gBridgePort, 250)) {
+    gHttpFailCount = (gHttpFailCount < 250) ? (uint8_t)(gHttpFailCount + 1) : 250;
+    return;
+  }
+  char body[96];
+  const int blen = snprintf(body, sizeof(body),
+                            "{\"type\":\"event\",\"name\":\"action\",\"id\":\"%s\"}", eventId);
+  gHttpClient.printf("POST /event HTTP/1.0\r\nHost: %s:%u\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n",
+                     gBridgeHost.c_str(), (unsigned)gBridgePort, blen);
+  if (gBridgeToken.length() > 0) gHttpClient.printf("X-Companion-Token: %s\r\n", gBridgeToken.c_str());
+  gHttpClient.print("\r\n");
+  gHttpClient.write((const uint8_t*)body, (size_t)blen);
+  gHttpLen = 0;
+  gHttpStartMs = now;
+  gHttpIsEvent = true;
+  gHttpState = 2;
+}
+
+void finishHttp() {
+  gHttpClient.stop();
+  const uint8_t state = gHttpState;
+  gHttpState = 0;
+  gLineBuf[gHttpLen] = '\0';
+  if (state == 1) {
+    int status = 0;
+    if (strncmp(gLineBuf, "HTTP/", 5) == 0) {
+      const char* sp = strchr(gLineBuf, ' ');
+      if (sp != nullptr) status = atoi(sp + 1);
+    }
+    gLastHttpStatus = status;
+    char* sep = strstr(gLineBuf, "\r\n\r\n");
+    if (status == 204) {
+      gLastHostMs = millis();
+      gHostSeen = true;
+      gHttpFailCount = 0;
+    } else if (status == 200 && sep != nullptr) {
+      char* body = sep + 4;
+      JsonDocument doc;
+      if (deserializeJson(doc, body) == DeserializationError::Ok) {
+        const char* type = doc["type"].is<const char*>() ? doc["type"].as<const char*>() : nullptr;
+        if (type != nullptr && strcmp(type, "state") == 0) {
+          gLastHostMs = millis();
+          gHostSeen = true;
+          gHttpFailCount = 0;
+          if (doc["seq"].is<unsigned long>()) gLastWifiSeq = doc["seq"].as<unsigned long>();
+          handleState(doc);
+        } else {
+          gHttpFailCount = (gHttpFailCount < 250) ? (uint8_t)(gHttpFailCount + 1) : 250;
+        }
+      } else {
+        gHttpFailCount = (gHttpFailCount < 250) ? (uint8_t)(gHttpFailCount + 1) : 250;
+      }
+    } else {
+      gHttpFailCount = (gHttpFailCount < 250) ? (uint8_t)(gHttpFailCount + 1) : 250;
+    }
+  }
+  gHttpLen = 0;
+}
+
+void serviceHttp(uint32_t now) {
+  if (gHttpState == 0) {
+    if (gPendingEvent[0] != '\0') {
+      char ev[16];
+      copyField(ev, sizeof(ev), gPendingEvent);
+      gPendingEvent[0] = '\0';
+      startHttpPost(now, ev);
+      return;
+    }
+    const uint32_t interval = (gHttpFailCount > 0) ? 1800u : 800u;
+    if ((uint32_t)(now - gLastWifiPollMs) >= interval) {
+      gLastWifiPollMs = now;
+      startHttpGet(now);
+    }
+    return;
+  }
+
+  if ((uint32_t)(now - gHttpStartMs) > 1500u) {
+    abortHttp();
+    if (gHttpFailCount < 250) gHttpFailCount++;
+    return;
+  }
+
+  bool overflow = false;
+  while (gHttpClient.available() > 0) {
+    const int c = gHttpClient.read();
+    if (c < 0) break;
+    if (gHttpLen < sizeof(gLineBuf) - 1) gLineBuf[gHttpLen++] = (char)c;
+    else {
+      overflow = true;
+      break;
+    }
+  }
+  if (overflow) {
+    abortHttp();
+    if (gHttpFailCount < 250) gHttpFailCount++;
+    return;
+  }
+  gLineBuf[gHttpLen] = '\0';
+  if (gHttpState != 0 && !gHttpClient.connected() && !gHttpClient.available()) {
+    finishHttp();
+  }
+}
+
+void serviceWifi(uint32_t now) {
+  if (!gWifiMode || gPortalActive) return;
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!gWifiConnected) {
+      gWifiConnected = true;
+      gHttpFailCount = 0;
+      gLastWifiPollMs = 0;
+      gDirty = true;
+    }
+    serviceHttp(now);
+    return;
+  }
+  if (gWifiConnected) {
+    gWifiConnected = false;
+    gWifiDownSinceMs = now;
+    abortHttp();
+  }
+  if ((uint32_t)(now - gWifiConnectStartMs) >= 10000u) {
+    gWifiConnectStartMs = now;
+    WiFi.reconnect();
+  }
+  const bool serialRecent = gLastSerialStateMs != 0 &&
+                            (uint32_t)(now - gLastSerialStateMs) < kHostTimeoutMs;
+  if (!serialRecent && (uint32_t)(now - gWifiDownSinceMs) >= 25000u) {
+    startPortal();
+  }
+}
+
+void sendUserAction(const char* id, uint32_t now) {
+  const bool serialActive = gLastSerialStateMs != 0 &&
+                            (uint32_t)(now - gLastSerialStateMs) < 8000u;
+  if (gWifiConnected && !serialActive) {
+    copyField(gPendingEvent, sizeof(gPendingEvent), id);
+    return;
+  }
+  sendAction(id);
+}
+
 // --- Card rendering --------------------------------------------------------
 
 void drawHeader(uint32_t now) {
@@ -553,8 +1131,10 @@ void drawHeader(uint32_t now) {
   d.setTextColor(rgb565(kColText), rgb565(kColBg));
   d.drawString("CORE COMPANION", 22, 9);
 
+  char tagLine[16];
+  snprintf(tagLine, sizeof(tagLine), "%s %s", linkTag(), online ? "OK" : "--");
   d.setTextColor(rgb565(online ? kColGreen : kColAmber), rgb565(kColBg));
-  d.drawString(online ? "USB OK" : "USB --", W - 82, 9);
+  d.drawString(tagLine, W - 82, 9);
 
   char page[16];
   if (gCardCount > 0) snprintf(page, sizeof(page), "%d/%d", gActiveIndex + 1, gCardCount);
@@ -635,11 +1215,21 @@ void drawCard(uint32_t now) {
   d.drawFastHLine(x + 28, 80, W - 2 * x - 28, rgb565(kColLine));
 
   // Body lines.
+  const int slot = gCardNewsSlot[gActiveIndex];
+  const bool newsSelectable = strcmp(c.kind, "news") == 0 && slot >= 0 && gNewsCounts[slot] > 0;
+  if (newsSelectable) {
+    const int sel = (gNewsSel < c.lineCount) ? (int)gNewsSel : 0;
+    const int sy = 86 + sel * 18;
+    d.fillRoundRect(5, sy - 2, W - 10, 18, 3, rgb565(kColPanel));
+    d.drawRoundRect(5, sy - 2, W - 10, 18, 3, rgb565(accent));
+  }
   d.setFont(&fonts::Font2);
   d.setTextColor(text, bg);
   for (int i = 0; i < c.lineCount; ++i) {
     int y = 86 + i * 18;
     if (y + 16 > 198) break;
+    if (newsSelectable && i == (int)gNewsSel) d.setTextColor(rgb565(accent), bg);
+    else d.setTextColor(text, bg);
     d.setClipRect(8, y, W - 16, 18);
     d.drawString(c.lines[i], x, y);
     d.clearClipRect();
@@ -657,7 +1247,8 @@ void drawCard(uint32_t now) {
   d.clearClipRect();
 
   d.setTextColor(rgb565(kColDim), panel);
-  d.drawString("A/B pages   C refresh   C hold dismiss", x, 223);
+  if (newsSelectable) d.drawString("A/B titre   C lire   C hold dismiss", x, 223);
+  else d.drawString("A/B pages   C refresh   C hold dismiss", x, 223);
 
   // Page dots (top-right of footer).
   int dots = gCardCount;
@@ -771,126 +1362,178 @@ void drawAvatar(uint32_t now) {
   int bCount = 0;
   if (online && gBubbleActive) bCount = wrapBubble(gBubbleText, bLines);
 
-  // Face group: black background, white features, coloured cheeks/status/bubble.
-  // When a bubble pops up, slide the face down a little so tall bubbles do not
-  // hide the eyebrows.
+  // Face group: a cheerful Arale-inspired girl with round glasses, a violet
+  // bob and a star pin. The group slides down under tall speech bubbles.
   float targetDy = kFaceBaseDy;
-  if (bCount > 0) targetDy += (float)(bCount * 8);
+  if (bCount > 0) targetDy += (float)(bCount * 9);
   gFaceDy += (targetDy - gFaceDy) * 0.35f;
   const int off = (int)(gFaceDy >= 0.0f ? gFaceDy + 0.5f : gFaceDy - 0.5f) + breath;
+  const int cx = 160;
+  const int cy = 176 + off;  // base centre ~142, leaves room for the hint line
 
-  const uint16_t bg = rgb565(0x000000);
-  const uint16_t face = rgb565(kColWhite);
+  const uint16_t bg = rgb565(0x070B12);
+  const uint16_t glow = rgb565(0x0E1728);
+  const uint16_t hair = rgb565(0x4B3A9E);
+  const uint16_t hairHi = rgb565(0x8B78E0);
+  const uint16_t skin = rgb565(0xFFD9B8);
+  const uint16_t skinShade = rgb565(0xF3BE92);
+  const uint16_t ink = rgb565(0x2A1B12);
+  const uint16_t lens = rgb565(0xEAF7FF);
+  const uint16_t lensShade = rgb565(0xC4E1F2);
+  const uint16_t cheek = rgb565(0xFF9E9E);
+  const uint16_t mouth = rgb565(0x8E2F3A);
+  const uint16_t tongue = rgb565(0xFF7E8A);
+  const uint16_t white = rgb565(0xFFFFFF);
   const uint16_t paper = rgb565(kColPaper);
-  const uint16_t ink = rgb565(kColInk);
-  const uint16_t white = rgb565(kColWhite);
+  const uint16_t bubbleInk = rgb565(kColInk);
+  const uint16_t star = rgb565(0xFFD84C);
 
   d.startWrite();
   d.fillScreen(bg);
-  d.setTextSize(1);
+  d.fillCircle(cx, cy - 8, 118, glow);
 
-  // Cheeks (kept in colour).
-  if (mood == MOOD_HAPPY) {
-    uint16_t cheek = rgb565(kColCheek);
-    d.fillEllipse(76, 184 + off, 11, 6, cheek);
-    d.fillEllipse(244, 184 + off, 11, 6, cheek);
+  // Hair silhouette: a rounded violet bob, slightly wider than the face.
+  d.fillEllipse(cx, cy - 6, 90, 88, hair);
+  d.fillEllipse(cx - 74, cy + 32, 23, 48, hair);
+  d.fillEllipse(cx + 74, cy + 32, 23, 48, hair);
+  d.drawEllipse(cx, cy - 6, 90, 88, rgb565(0x2A1E5C));
+  d.drawEllipse(cx, cy - 6, 91, 89, rgb565(0x2A1E5C));
+
+  // Face and soft shading.
+  d.fillEllipse(cx, cy + 4, 72, 74, skin);
+  d.fillEllipse(cx - 30, cy - 20, 26, 18, rgb565(0xFFE6CF));
+  d.fillEllipse(cx - 66, cy + 18, 8, 18, skinShade);
+  d.fillEllipse(cx + 66, cy + 18, 8, 18, skinShade);
+  d.drawEllipse(cx, cy + 4, 72, 74, ink);
+  d.drawEllipse(cx, cy + 4, 73, 75, ink);
+
+  // Bangs over the forehead and side locks over the cheeks.
+  d.fillEllipse(cx - 43, cy - 55, 31, 23, hair);
+  d.fillEllipse(cx, cy - 60, 35, 26, hair);
+  d.fillEllipse(cx + 43, cy - 55, 31, 23, hair);
+  d.fillEllipse(cx - 68, cy + 16, 17, 45, hair);
+  d.fillEllipse(cx + 68, cy + 16, 17, 45, hair);
+  d.drawArc(cx - 14, cy - 56, 36, 34, 205.0f, 300.0f, hairHi);
+  d.drawWideLine(cx + 18, cy - 66, cx + 34, cy - 62, 2.0f, hairHi);
+
+  // Little star hair pin (right side).
+  const int px = cx + 60;
+  const int py = cy - 54;
+  d.fillTriangle(px, py - 10, px - 4, py - 1, px + 4, py - 1, star);
+  d.fillTriangle(px, py + 10, px - 4, py + 1, px + 4, py + 1, star);
+  d.fillTriangle(px - 10, py, px - 1, py - 4, px - 1, py + 4, star);
+  d.fillTriangle(px + 10, py, px + 1, py - 4, px + 1, py + 4, star);
+  d.fillCircle(px, py, 3, star);
+
+  // Eyebrows (above the round rims).
+  const int ey = cy - 8;
+  const int eyeX[2] = {cx - 38, cx + 38};
+  const int browY = ey - 33;
+  switch (mood) {
+    case MOOD_HAPPY:
+      d.drawWideLine(eyeX[0] - 15, browY + 2, eyeX[0] + 15, browY - 2, 3.0f, ink);
+      d.drawWideLine(eyeX[1] - 15, browY - 2, eyeX[1] + 15, browY + 2, 3.0f, ink);
+      break;
+    case MOOD_ANGRY:
+      d.drawWideLine(eyeX[0] - 15, browY - 3, eyeX[0] + 15, browY + 4, 3.5f, ink);
+      d.drawWideLine(eyeX[1] - 15, browY + 4, eyeX[1] + 15, browY - 3, 3.5f, ink);
+      break;
+    case MOOD_SAD:
+      d.drawWideLine(eyeX[0] - 15, browY + 5, eyeX[0] + 15, browY - 2, 3.0f, ink);
+      d.drawWideLine(eyeX[1] - 15, browY - 2, eyeX[1] + 15, browY + 5, 3.0f, ink);
+      break;
+    case MOOD_DOUBT:
+      d.drawWideLine(eyeX[0] - 15, browY + 1, eyeX[0] + 15, browY + 1, 3.0f, ink);
+      d.drawWideLine(eyeX[1] - 15, browY - 5, eyeX[1] + 15, browY - 8, 3.0f, ink);
+      break;
+    case MOOD_SURPRISED:
+      d.drawArc(eyeX[0], browY + 4, 15, 8, 200.0f, 340.0f, ink);
+      d.drawArc(eyeX[1], browY + 4, 15, 8, 200.0f, 340.0f, ink);
+      break;
+    case MOOD_SLEEPY:
+      d.drawWideLine(eyeX[0] - 14, browY + 3, eyeX[0] + 14, browY + 3, 2.5f, ink);
+      d.drawWideLine(eyeX[1] - 14, browY + 3, eyeX[1] + 14, browY + 3, 2.5f, ink);
+      break;
+    default:
+      d.drawWideLine(eyeX[0] - 15, browY + 2, eyeX[0] + 15, browY, 3.0f, ink);
+      d.drawWideLine(eyeX[1] - 15, browY, eyeX[1] + 15, browY + 2, 3.0f, ink);
+      break;
   }
 
-  // Eyes.
-  const int eyeY = 154 + off;
-  const int eyeCX[2] = {104, 216};
+  // Cheeks.
+  d.fillEllipse(cx - 54, ey + 29, 11, 6, cheek);
+  d.fillEllipse(cx + 54, ey + 29, 11, 6, cheek);
+
+  // Round glasses: light lenses, thick dark rims, bridge and temples.
   for (int i = 0; i < 2; ++i) {
-    const int cx = eyeCX[i];
-    if (mood == MOOD_HAPPY) {
-      // Upward arches (^ ^).
-      d.drawArc(cx, 160 + off, 15, 23, 200.0f, 340.0f, face);
-    } else if (mood == MOOD_SLEEPY) {
-      // Closed eyes.
-      d.fillRoundRect(cx - 24, eyeY + 2, 48, 8, 4, face);
+    const int ex = eyeX[i];
+    d.fillCircle(ex, ey, 27, lens);
+    d.fillEllipse(ex, ey + 9, 21, 13, lensShade);
+    d.drawCircle(ex, ey, 28, ink);
+    d.drawCircle(ex, ey, 29, ink);
+    d.drawCircle(ex, ey, 27, ink);
+    // Glass glint.
+    d.drawWideLine(ex - 17, ey - 10, ex - 7, ey - 20, 1.6f, white);
+    d.drawWideLine(ex - 12, ey - 8, ex - 4, ey - 16, 1.2f, white);
+  }
+  d.drawWideLine(cx - 12, ey, cx + 12, ey, 3.0f, ink);
+  d.drawWideLine(eyeX[0] - 28, ey - 5, cx - 79, ey - 13, 3.0f, ink);
+  d.drawWideLine(eyeX[1] + 28, ey - 5, cx + 79, ey - 13, 3.0f, ink);
+
+  // Eyes and pupils behind the lenses.
+  for (int i = 0; i < 2; ++i) {
+    const int ex = eyeX[i];
+    if (mood == MOOD_SLEEPY || eyeOpen < 0.32f) {
+      d.drawArc(ex, ey + 5, 14, 8, 200.0f, 340.0f, ink);
     } else {
-      const int eyeW = (mood == MOOD_SURPRISED) ? 56 : 48;
-      const int baseH = (mood == MOOD_SURPRISED) ? 76 : 66;
-      int h = (int)(baseH * eyeOpen);
-      if (h < 8) {
-        d.fillRoundRect(cx - eyeW / 2, eyeY - 3, eyeW, 7, 3, face);
-      } else {
-        const int ex = cx + gGazeX;
-        const int ey = eyeY + gGazeY;
-        d.fillRoundRect(ex - eyeW / 2, ey - h / 2, eyeW, h, eyeW / 2, face);
-        // Pupil glint cut out of the white eye in the background colour.
-        if (h >= 28) d.fillEllipse(ex - 9, ey - h / 4, 5, 7, bg);
-      }
+      const int ppx = ex + gGazeX;
+      const int ppy = ey + gGazeY;
+      int ph = (int)(10.0f * eyeOpen);
+      if (ph < 3) ph = 3;
+      d.fillEllipse(ppx, ppy, 6, ph, ink);
+      d.fillCircle(ppx - 2, ppy - 3, 2, white);
     }
   }
 
-  // Eyebrows.
-  const float browR = 4.0f;
-  const int by = off;
+  // Nose and mouth.
+  d.drawWideLine(cx - 2, ey + 22, cx + 3, ey + 25, 1.6f, ink);
+  const int my = cy + 38;
   switch (mood) {
     case MOOD_HAPPY:
-      d.drawWideLine(78, 104 + by, 126, 96 + by, browR, face);
-      d.drawWideLine(242, 104 + by, 194, 96 + by, browR, face);
+      d.fillEllipse(cx, my + 2, 18, 10, mouth);
+      d.fillEllipse(cx, my + 6, 11, 4, tongue);
+      d.drawArc(cx, my + 1, 18, 10, 15.0f, 165.0f, ink);
       break;
     case MOOD_ANGRY:
-      d.drawWideLine(76, 96 + by, 128, 116 + by, browR, face);
-      d.drawWideLine(244, 96 + by, 192, 116 + by, browR, face);
+      d.drawArc(cx, my + 8, 15, 9, 205.0f, 335.0f, ink);
       break;
     case MOOD_SAD:
-      d.drawWideLine(76, 116 + by, 126, 100 + by, browR, face);
-      d.drawWideLine(244, 116 + by, 194, 100 + by, browR, face);
+      d.drawArc(cx, my + 8, 14, 8, 205.0f, 335.0f, ink);
+      d.fillEllipse(eyeX[0] - 12, ey + 20, 3, 5, rgb565(0x8FD8FF));
       break;
     case MOOD_DOUBT:
-      d.drawWideLine(78, 110 + by, 126, 104 + by, browR, face);
-      d.drawWideLine(242, 98 + by, 194, 94 + by, browR, face);
-      break;
-    case MOOD_SURPRISED:
-      d.drawWideLine(78, 98 + by, 126, 94 + by, browR, face);
-      d.drawWideLine(242, 98 + by, 194, 94 + by, browR, face);
+      d.drawWideLine(cx - 13, my + 2, cx + 12, my - 2, 2.5f, ink);
       break;
     case MOOD_SLEEPY:
-      d.drawWideLine(78, 114 + by, 126, 110 + by, browR, face);
-      d.drawWideLine(242, 114 + by, 194, 110 + by, browR, face);
-      break;
-    default:
-      d.drawWideLine(78, 110 + by, 126, 104 + by, browR, face);
-      d.drawWideLine(242, 110 + by, 194, 104 + by, browR, face);
-      break;
-  }
-
-  // Mouth.
-  switch (mood) {
-    case MOOD_HAPPY:
-      d.drawArc(160, 190 + off, 17, 25, 20.0f, 160.0f, face);
-      break;
-    case MOOD_ANGRY:
-      d.drawArc(160, 218 + off, 17, 25, 205.0f, 335.0f, face);
-      break;
-    case MOOD_SAD:
-      d.drawArc(160, 214 + off, 16, 23, 200.0f, 340.0f, face);
-      break;
-    case MOOD_DOUBT:
-      d.drawWideLine(146, 204 + off, 174, 200 + off, 4.0f, face);
-      break;
-    case MOOD_SLEEPY:
-      d.fillEllipse(160, 204 + off, 9, 7, face);
+      d.fillEllipse(cx, my, 7, 5, ink);
       break;
     case MOOD_SURPRISED:
-      d.fillEllipse(160, 204 + off, 15, 19, face);
-      d.fillEllipse(160, 204 + off, 8, 12, bg);
+      d.fillEllipse(cx, my, 9, 11, mouth);
+      d.fillEllipse(cx, my + 3, 5, 4, tongue);
       break;
     default:
-      d.drawArc(160, 194 + off, 10, 15, 35.0f, 145.0f, face);
+      d.drawArc(cx, my - 2, 12, 9, 30.0f, 150.0f, ink);
       break;
   }
 
   // Sleepy zzz when the host bridge is offline.
   if (!online) {
     d.setFont(&fonts::Font2);
-    d.setTextColor(face, bg);
+    d.setTextColor(rgb565(kColText), bg);
     d.setTextDatum(top_left);
     const int zphase = (int)((now / 600) % 3);
-    d.drawString("z", 258, 122 + off - zphase * 5);
-    d.drawString("z", 276, 102 + off - zphase * 4);
+    d.drawString("z", 258, 108 - zphase * 5);
+    d.drawString("z", 276, 88 - zphase * 4);
   }
 
   // Comic speech bubble.
@@ -900,18 +1543,18 @@ void drawAvatar(uint32_t now) {
     const int bw = W - 28;
     const int bh = bCount * 18 + 14;
     const int r = 16;
-    d.fillRoundRect(bx, by2, bw, bh, r, white);
-    d.drawRoundRect(bx, by2, bw, bh, r, ink);
-    d.drawRoundRect(bx + 1, by2 + 1, bw - 2, bh - 2, r - 1, ink);
+    d.fillRoundRect(bx, by2, bw, bh, r, paper);
+    d.drawRoundRect(bx, by2, bw, bh, r, bubbleInk);
+    d.drawRoundRect(bx + 1, by2 + 1, bw - 2, bh - 2, r - 1, bubbleInk);
 
     const int tx = 160;
     const int baseY = by2 + bh - 1;
-    d.fillTriangle(tx - 15, baseY - 2, tx + 15, baseY - 2, tx, baseY + 14, white);
-    d.drawWideLine(tx - 15, baseY, tx, baseY + 14, 1.5f, ink);
-    d.drawWideLine(tx + 15, baseY, tx, baseY + 14, 1.5f, ink);
+    d.fillTriangle(tx - 15, baseY - 2, tx + 15, baseY - 2, tx, baseY + 14, paper);
+    d.drawWideLine(tx - 15, baseY, tx, baseY + 14, 1.5f, bubbleInk);
+    d.drawWideLine(tx + 15, baseY, tx, baseY + 14, 1.5f, bubbleInk);
 
     d.setFont(&fonts::Font2);
-    d.setTextColor(ink, white);
+    d.setTextColor(bubbleInk, paper);
     d.setTextDatum(top_left);
     for (int i = 0; i < bCount; ++i) {
       d.drawString(bLines[i], bx + 16, by2 + 8 + i * 18);
@@ -925,10 +1568,12 @@ void drawAvatar(uint32_t now) {
   uint32_t dotCol = !online ? kColAmber : (mood == MOOD_HAPPY ? kColGreen : kColBlue);
   d.fillCircle(18, 233, 3, rgb565(dotCol));
   d.setTextColor(rgb565(dotCol), bg);
-  d.drawString(online ? "USB OK" : "USB --", 26, 230);
+  char tagLine[16];
+  snprintf(tagLine, sizeof(tagLine), "%s %s", linkTag(), online ? "OK" : "--");
+  d.drawString(tagLine, 26, 230);
   d.setTextColor(rgb565(kColMuted), bg);
   d.setTextDatum(top_right);
-  d.drawString("A/B: cartes  C: refresh", W - 10, 230);
+  d.drawString("A/B cartes  C refresh  A+B mode", W - 10, 230);
   d.setTextDatum(top_left);
 
   d.endWrite();
@@ -982,10 +1627,31 @@ void updateLeds(uint32_t now) {
   const float kPi2 = 6.2831853f;
   uint32_t px[kLedCount];
 
-  if (!online) {
+  if (gPortalActive) {
+    for (int i = 0; i < kLedCount; ++i) {
+      float ph = t * kPi2 / 2.8f - (float)i * 0.32f;
+      uint32_t col = mixRgb(kColViolet, kColAmber, 0.5f + 0.5f * sinf(ph * 0.5f));
+      px[i] = scaleRgb(col, 0.14f + 0.36f * (0.5f + 0.5f * sinf(ph)));
+    }
+  } else if (!online) {
     for (int i = 0; i < kLedCount; ++i) {
       float ph = t * kPi2 / 3.2f - (float)i * 0.25f;
       px[i] = scaleRgb(0x2F6BFF, 0.10f + 0.34f * (0.5f + 0.5f * sinf(ph)));
+    }
+  } else if (gReaderOpen) {
+    const uint32_t base = (gCardCount > 0 && gActiveIndex < gCardCount)
+                              ? cardAccent(gCards[gActiveIndex])
+                              : kColAmber;
+    float head = fmodf(t * 1.9f, 1.0f) * (float)(kLedCount + 4) - 2.0f;
+    for (int i = 0; i < kLedCount; ++i) {
+      float d = fabsf((float)i - head);
+      float f = 0.13f;
+      uint32_t col = base;
+      if (d < 2.2f) {
+        f = 0.90f - d * 0.32f;
+        col = mixRgb(base, kColWhite, 0.35f * (1.0f - d / 2.2f));
+      }
+      px[i] = scaleRgb(col, f);
     }
   } else if (gRefreshPending) {
     int head = (int)((now / 70) % (2 * kLedCount - 2));
@@ -1087,6 +1753,218 @@ void updateLeds(uint32_t now) {
   gStrip.show();
 }
 
+// --- Full-screen news reader ----------------------------------------------
+
+int wrapReaderText(const char* text, char out[][kReaderLineChars + 2], int start) {
+  int n = start;
+  const int len = (int)strlen(text);
+  int i = 0;
+  while (i < len && n < kReaderMaxLines) {
+    while (i < len && (text[i] == ' ' || text[i] == '\n' || text[i] == '\r' || text[i] == '\t')) i++;
+    if (i >= len) break;
+    char* line = out[n];
+    int l = 0;
+    while (i < len && l < kReaderLineChars) {
+      const int wstart = i;
+      while (i < len && text[i] != ' ' && text[i] != '\n' && text[i] != '\r' && text[i] != '\t') i++;
+      const int wlen = i - wstart;
+      if (wlen == 0) break;
+      if (l > 0 && l + 1 + wlen > kReaderLineChars) {
+        i = wstart;
+        break;
+      }
+      if (l > 0) line[l++] = ' ';
+      int take = wlen;
+      if (l + take > kReaderLineChars) take = kReaderLineChars - l;
+      for (int k = 0; k < take; ++k) {
+        const char ch = text[wstart + k];
+        line[l++] = (ch >= 32 && ch < 127) ? ch : ' ';
+      }
+      if (take < wlen) {
+        i = wstart + take;
+        break;
+      }
+    }
+    line[l] = '\0';
+    if (l > 0) n++;
+    while (i < len && (text[i] == ' ' || text[i] == '\n' || text[i] == '\r' || text[i] == '\t')) i++;
+  }
+  return n - start;
+}
+
+const Card* activeCard() {
+  if (gCardCount <= 0 || gActiveIndex < 0 || gActiveIndex >= gCardCount) return nullptr;
+  return &gCards[gActiveIndex];
+}
+
+int activeNewsCount() {
+  const Card* c = activeCard();
+  if (c == nullptr || strcmp(c->kind, "news") != 0) return 0;
+  const int slot = gCardNewsSlot[gActiveIndex];
+  if (slot < 0 || slot >= kMaxNewsCards) return 0;
+  return (int)gNewsCounts[slot];
+}
+
+void buildReaderContent() {
+  const Card* c = activeCard();
+  if (c == nullptr) return;
+  const int slot = gCardNewsSlot[gActiveIndex];
+  if (slot < 0 || slot >= kMaxNewsCards || gReaderItem >= gNewsCounts[slot]) return;
+  const NewsItem& item = gNewsItems[slot][gReaderItem];
+
+  gReaderTitleLines = 0;
+  gReaderTotalLines = 0;
+  int n = wrapReaderText(item.title, gReaderLines, 0);
+  gReaderTitleLines = (uint8_t)n;
+  if (n > 0 && n < kReaderMaxLines) {
+    const char* body = item.body;
+    if (body[0] == '\0') body = "Pas de resume disponible pour cet article.";
+    const int added = wrapReaderText(body, gReaderLines, n);
+    n += added;
+  }
+  gReaderTotalLines = (uint8_t)n;
+
+  uint16_t y = 0;
+  for (int i = 0; i < n; ++i) {
+    gReaderLineY[i] = y;
+    y += kReaderLineH;
+    if (i + 1 == (int)gReaderTitleLines) y += 7;  // gap between title and body
+  }
+  gReaderContentH = y;
+  gReaderMaxScroll = (y > kReaderViewH) ? (uint16_t)(y - kReaderViewH) : 0;
+}
+
+void openReader(uint8_t item) {
+  const int count = activeNewsCount();
+  if (count <= 0 || item >= count) return;
+  gReaderItem = item;
+  gNewsSel = item;
+  buildReaderContent();
+  gReaderScroll = 0.0f;
+  gReaderStartMs = millis();
+  gLastReaderDrawMs = 0;
+  gReaderOpen = true;
+  gDirty = true;
+}
+
+void readerChange(int delta) {
+  const int count = activeNewsCount();
+  if (count <= 1) return;
+  int next = (int)gReaderItem + delta;
+  if (next < 0) next = count - 1;
+  if (next >= count) next = 0;
+  openReader((uint8_t)next);
+}
+
+void drawReader(uint32_t now) {
+  const Card* c = activeCard();
+  if (c == nullptr) return;
+  LovyanGFX& d = gCanvasReady ? (LovyanGFX&)gCanvas : (LovyanGFX&)M5.Display;
+  const int W = M5.Display.width();
+  const int H = M5.Display.height();
+  const uint32_t accent = cardAccent(*c);
+  const uint32_t accent2 = mixRgb(accent, kColViolet, 0.55f);
+  const uint16_t bg = rgb565(0x05070D);
+  const uint16_t panel = rgb565(0x0B1220);
+  const uint16_t accentC = rgb565(accent);
+  const uint16_t textC = rgb565(kColText);
+  const uint16_t mutedC = rgb565(kColMuted);
+
+  const uint32_t elapsed = now - gReaderStartMs;
+  float scroll = (float)elapsed * kReaderScrollPxPerMs;
+  if (scroll > (float)gReaderMaxScroll) scroll = (float)gReaderMaxScroll;
+  if (scroll < 0.0f) scroll = 0.0f;
+  gReaderScroll = scroll;
+
+  d.startWrite();
+  d.fillScreen(bg);
+
+  // Header: feed name + article index.
+  d.fillRect(0, 0, W, 26, panel);
+  d.setFont(&fonts::Font0);
+  d.setTextSize(1);
+  d.setTextDatum(top_left);
+  d.setTextColor(accentC, panel);
+  d.setClipRect(8, 0, W - 92, 26);
+  d.drawString(c->title, 10, 9);
+  d.clearClipRect();
+  char idx[16];
+  snprintf(idx, sizeof(idx), "%d/%d", (int)gReaderItem + 1, activeNewsCount());
+  d.setTextDatum(top_right);
+  d.setTextColor(rgb565(kColText), panel);
+  d.drawString(idx, W - 10, 9);
+  d.setTextDatum(top_left);
+  d.drawFastHLine(0, 25, W, accentC);
+
+  // Content window background + twinkling starfield.
+  d.fillRect(0, 26, W, kReaderViewY + kReaderViewH - 26, bg);
+  for (int i = 0; i < 36; ++i) {
+    uint32_t h = (uint32_t)i * 2654435761u + 0x9E3779B9u;
+    const int sx = (int)(h % (uint32_t)W);
+    const int sy = kReaderViewY + (int)((h >> 9) % (uint32_t)kReaderViewH);
+    const float phase = (float)now * 0.0032f + (float)i * 1.73f;
+    const float tw = 0.5f + 0.5f * sinf(phase);
+    uint32_t col = mixRgb(kColBlue, kColWhite, (float)((h >> 5) & 0xFF) / 255.0f * 0.45f);
+    col = mixRgb(bg, col, 0.12f + 0.34f * tw);
+    const uint16_t px = rgb565(col);
+    d.drawPixel(sx, sy, px);
+    if ((i % 5) == 0 && tw > 0.6f) {
+      d.drawPixel(sx + 1, sy, px);
+      d.drawPixel(sx, sy + 1, px);
+    }
+  }
+
+  // Smoothly scrolling title (accent) and body (white).
+  d.setClipRect(0, kReaderViewY, W, kReaderViewH);
+  d.setFont(&fonts::Font2);
+  d.setTextDatum(top_left);
+  for (int i = 0; i < (int)gReaderTotalLines; ++i) {
+    const int y = kReaderViewY + (int)gReaderLineY[i] - (int)scroll;
+    if (y + kReaderLineH < kReaderViewY || y > kReaderViewY + kReaderViewH) continue;
+    d.setTextColor((i < (int)gReaderTitleLines) ? accentC : textC, bg);
+    d.drawString(gReaderLines[i], 10, y);
+  }
+  d.clearClipRect();
+
+  // Bottom demoscene strip: reading progress, copper bars, hint.
+  d.fillRect(0, kReaderViewY + kReaderViewH, W, H - (kReaderViewY + kReaderViewH), panel);
+  const int progY = kReaderViewY + kReaderViewH;
+  d.drawFastHLine(0, progY, W, rgb565(kColLine));
+  float progress = (gReaderMaxScroll > 0) ? (gReaderScroll / (float)gReaderMaxScroll) : 1.0f;
+  if (progress < 0.0f) progress = 0.0f;
+  if (progress > 1.0f) progress = 1.0f;
+  const int progW = (int)(progress * (float)W + 0.5f);
+  if (progW > 0) d.fillRect(0, progY, progW, 2, accentC);
+
+  const float t = (float)now * 0.001f;
+  const int barTop = progY + 5;
+  for (int b = 0; b < 5; ++b) {
+    const float phase = t * (1.7f + 0.23f * (float)b) + (float)b * 0.63f;
+    uint32_t col = mixRgb(accent, accent2, 0.5f + 0.5f * sinf(phase * 0.8f));
+    col = mixRgb(col, kColBlue, 0.30f + 0.30f * sinf(phase * 0.45f + 1.0f));
+    const uint16_t colC = rgb565(col);
+    const int baseY = barTop + b * 3;
+    for (int x = 0; x < W; x += 8) {
+      const float xf = (float)x * 0.028f;
+      const float wave = sinf(xf * 1.9f + t * 2.6f + (float)b * 0.7f) * 2.4f +
+                         sinf(xf * 0.8f - t * 1.5f + (float)b) * 1.3f;
+      const int y = baseY + (int)(wave + (wave >= 0.0f ? 0.5f : -0.5f));
+      d.fillRect(x, y, 8, 2, colC);
+    }
+  }
+
+  d.setFont(&fonts::Font0);
+  d.setTextDatum(top_left);
+  d.setTextColor(mutedC, panel);
+  d.drawString("A/B article   C retour", 10, H - 12);
+  d.setTextDatum(top_right);
+  d.setTextColor(rgb565(kColDim), panel);
+  d.drawString("C hold dismiss", W - 10, H - 12);
+  d.setTextDatum(top_left);
+  d.endWrite();
+  if (gCanvasReady) gCanvas.pushSprite(&M5.Display, 0, 0);
+}
+
 void showCard(int index) {
   if (gCardCount <= 0) {
     gOnAvatar = true;
@@ -1094,6 +1972,10 @@ void showCard(int index) {
   }
   if (index < 0) index = 0;
   if (index >= gCardCount) index = gCardCount - 1;
+  if (index != gActiveIndex) {
+    gNewsSel = 0;
+    gReaderOpen = false;
+  }
   gOnAvatar = false;
   gActiveIndex = index;
   copyField(gActiveId, sizeof(gActiveId), gCards[index].id);
@@ -1149,23 +2031,86 @@ void cycleBrightness() {
   if (gBacklightOn) M5.Display.setBrightness(gBrightness);
 }
 
+bool bootPortalRequested() {
+  M5.update();
+  if (!M5.BtnC.isPressed()) return false;
+  const uint32_t start = millis();
+  while ((uint32_t)(millis() - start) < 1600u) {
+    M5.update();
+    if (!M5.BtnC.isPressed()) return false;
+    delay(10);
+  }
+  return true;
+}
+
 void handleButtons() {
   const uint32_t now = millis();
+
+  // A+B held together toggles between USB and WiFi (MiSTer-style) mode.
+  const bool both = M5.BtnA.isPressed() && M5.BtnB.isPressed();
+  if (both) {
+    if (!gComboDone) {
+      if (gComboStartMs == 0) gComboStartMs = now;
+      else if ((uint32_t)(now - gComboStartMs) >= 1100u) {
+        gComboDone = true;
+        gSuppressInputsUntilMs = now + 200u;
+        toggleTransportMode(now);
+        return;
+      }
+    } else {
+      gSuppressInputsUntilMs = now + 200u;
+    }
+    return;
+  }
+  if ((int32_t)(now - gSuppressInputsUntilMs) < 0) return;
+  gComboStartMs = 0;
+  gComboDone = false;
+
+  const int itemCount = gReaderOpen ? 0 : activeNewsCount();
 
   if (M5.BtnA.wasHold()) {
     toggleBacklight();
   } else if (M5.BtnA.wasClicked()) {
-    prevPage();
+    if (gReaderOpen) {
+      readerChange(-1);
+    } else if (!gOnAvatar && itemCount > 0) {
+      if (gNewsSel > 0) {
+        gNewsSel--;
+        gLastNavMs = now;
+        gDirty = true;
+      } else {
+        prevPage();
+      }
+    } else {
+      prevPage();
+    }
   }
 
   if (M5.BtnB.wasHold()) {
     cycleBrightness();
   } else if (M5.BtnB.wasClicked()) {
-    nextPage();
+    if (gReaderOpen) {
+      readerChange(1);
+    } else if (!gOnAvatar && itemCount > 0) {
+      if ((int)gNewsSel < itemCount - 1) {
+        gNewsSel++;
+        gLastNavMs = now;
+        gDirty = true;
+      } else {
+        nextPage();
+      }
+    } else {
+      nextPage();
+    }
   }
 
   if (M5.BtnC.wasHold()) {
-    sendAction("dismiss");
+    if (gReaderOpen) {
+      gReaderOpen = false;
+      gNewsSel = gReaderItem;
+      gLastNavMs = now;
+    }
+    sendUserAction("dismiss", now);
     if (gOnAvatar) {
       bool hasAgent = false;
       for (int i = 0; i < gCardCount; ++i) {
@@ -1176,12 +2121,22 @@ void handleButtons() {
       }
       if (hasAgent) enqueueBubble("Message efface !", MOOD_HAPPY, 2500, now, true);
     }
+    gDirty = true;
   } else if (M5.BtnC.wasClicked()) {
-    sendAction("refresh");
-    if (gOnAvatar) {
-      gRefreshPending = true;
-      gRefreshPendingMs = now;
-      enqueueBubble("Je rafraichis...", MOOD_NEUTRAL, 3000, now, true);
+    if (gReaderOpen) {
+      gReaderOpen = false;
+      gNewsSel = gReaderItem;
+      gLastNavMs = now;
+      gDirty = true;
+    } else if (!gOnAvatar && itemCount > 0) {
+      openReader(gNewsSel);
+    } else {
+      sendUserAction("refresh", now);
+      if (gOnAvatar) {
+        gRefreshPending = true;
+        gRefreshPendingMs = now;
+        enqueueBubble("Je rafraichis...", MOOD_NEUTRAL, 3000, now, true);
+      }
     }
   }
 }
@@ -1191,6 +2146,7 @@ void handleButtons() {
 void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
+  const bool forcePortal = bootPortalRequested();
 
   Serial.begin(115200);
   M5.Display.setRotation(kDisplayRotation);
@@ -1218,6 +2174,16 @@ void setup() {
   gStrip.fill(gStrip.Color(0x08, 0x18, 0x40));
   gStrip.show();
 
+  loadWifiConfig();
+  if (forcePortal || (gModeWifi && !gWifiConfigured)) {
+    if (!gWifiConfigured && !forcePortal) gModeWifi = true;
+    startPortal();
+  } else if (gModeWifi) {
+    startWifiSta();
+  } else {
+    gWifiMode = false;  // plain USB companion mode
+  }
+
   gLastHelloMs = millis();
   gLastNavMs = millis();
   gOnAvatar = true;
@@ -1226,11 +2192,20 @@ void setup() {
 }
 
 void loop() {
+  if (gHttpState != 0 && Serial.available() > 0) abortHttp();
   M5.update();
   pollSerial();
   handleButtons();
 
-  const uint32_t now = millis();
+  uint32_t now = millis();
+  serviceWifi(now);
+  if (gPortalActive) {
+    servicePortal(now);
+    updateLeds(now);
+    delay(5);
+    return;
+  }
+
   const bool online = hostOnline(now);
 
   if (online && !gOnlinePrev) {
@@ -1260,14 +2235,27 @@ void loop() {
   }
 
   if (gCardCount <= 0) gOnAvatar = true;
-  if (!gOnAvatar && (uint32_t)(now - gLastNavMs) >= kCardViewTimeoutMs) {
+  if (!gOnAvatar && !gReaderOpen && (uint32_t)(now - gLastNavMs) >= kCardViewTimeoutMs) {
     gOnAvatar = true;
     gDirty = true;
   }
 
   serviceBubbles(now);
 
-  if (gOnAvatar) {
+  const bool splash = gWifiMode && !gWifiConnected && !gHostSeen;
+  if (splash) {
+    if (gDirty || (uint32_t)(now - gLastSplashDrawMs) >= 350) {
+      drawWifiSplash(now);
+      gLastSplashDrawMs = now;
+      gDirty = false;
+    }
+  } else if (gReaderOpen) {
+    if (gDirty || (uint32_t)(now - gLastReaderDrawMs) >= kReaderFrameMs) {
+      drawReader(now);
+      gLastReaderDrawMs = now;
+      gDirty = false;
+    }
+  } else if (gOnAvatar) {
     if (gDirty || (uint32_t)(now - gLastAvatarDrawMs) >= kAvatarFrameMs) {
       drawAvatar(now);
       gLastAvatarDrawMs = now;

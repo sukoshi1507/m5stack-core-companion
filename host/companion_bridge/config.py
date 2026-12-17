@@ -21,6 +21,12 @@ DEFAULT_CONFIG: dict = {
         "host": "127.0.0.1",
         "port": 8765,
     },
+    "device_http": {
+        "enabled": True,
+        "host": "0.0.0.0",
+        "port": 8766,
+        "token": "",
+    },
     "status": {
         "enabled": True,
         "refresh_seconds": 30.0,

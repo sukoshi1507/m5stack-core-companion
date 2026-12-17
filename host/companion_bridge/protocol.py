@@ -18,7 +18,10 @@ MAX_CARDS = 8
 MAX_LINES = 5
 LINE_WIDTH = 46
 MAX_LINE_CHARS = 63
-MAX_WIRE_BYTES = 3900
+MAX_WIRE_BYTES = 12288
+MAX_NEWS_ITEMS = 5
+NEWS_TITLE_CHARS = 180
+NEWS_BODY_CHARS = 600
 
 LEVELS = ("info", "ok", "warn", "error")
 LEVEL_ACCENTS = {
@@ -110,6 +113,20 @@ def wrap_text(text: object, width: int = LINE_WIDTH, max_lines: int = MAX_LINES)
 
 
 @dataclass(frozen=True)
+class NewsItem:
+    """One selectable headline with the readable body shown full-screen."""
+
+    title: str = ""
+    body: str = ""
+
+    def to_wire(self) -> dict:
+        return {
+            "title": truncate_ascii(self.title, NEWS_TITLE_CHARS),
+            "body": truncate_ascii(self.body, NEWS_BODY_CHARS),
+        }
+
+
+@dataclass(frozen=True)
 class Card:
     """One screen page."""
 
@@ -121,6 +138,7 @@ class Card:
     footer: str = ""
     level: str = "info"
     accent: str | None = None
+    items: tuple[NewsItem, ...] = ()
 
     def to_wire(self) -> dict:
         level = self.level if self.level in LEVELS else "info"
@@ -136,6 +154,8 @@ class Card:
         }
         if accent:
             data["accent"] = accent.lower()
+        if self.items:
+            data["items"] = [item.to_wire() for item in tuple(self.items)[:MAX_NEWS_ITEMS]]
         return data
 
 
@@ -150,6 +170,7 @@ def make_card(
     level: str = "info",
     accent: str | None = None,
     lines: Sequence[object] | None = None,
+    items: Sequence[NewsItem] | None = None,
     max_lines: int = MAX_LINES,
     width: int = LINE_WIDTH,
 ) -> Card:
@@ -165,6 +186,13 @@ def make_card(
             for line in wrap_text(item, width=width, max_lines=remaining):
                 wrapped.append(line)
 
+    news_items: tuple[NewsItem, ...] = ()
+    if items:
+        news_items = tuple(
+            item if isinstance(item, NewsItem) else NewsItem(str(item), "")
+            for item in tuple(items)[:MAX_NEWS_ITEMS]
+        )
+
     return Card(
         id=str(id),
         kind=str(kind),
@@ -174,6 +202,7 @@ def make_card(
         footer=str(footer),
         level=level if level in LEVELS else "info",
         accent=accent if accent and ACCENT_RE.match(accent) else None,
+        items=news_items,
     )
 
 

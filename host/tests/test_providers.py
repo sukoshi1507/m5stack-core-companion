@@ -5,7 +5,9 @@ from companion_bridge.providers import (
     NewsProvider,
     StatusProvider,
     WeatherProvider,
+    parse_feed_items,
     parse_feed_titles,
+    strip_html,
 )
 
 RSS_SAMPLE = b"""<?xml version="1.0" encoding="UTF-8"?>
@@ -18,6 +20,31 @@ ATOM_SAMPLE = b"""<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <title>Atom feed</title>
   <entry><title>Entree Atom</title></entry>
+</feed>"""
+
+RICH_RSS_SAMPLE = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>Rich</title>
+<item>
+  <title>Grand titre</title>
+  <description><![CDATA[<p>Un <b>resume</b> utile &amp; lisible.</p>]]></description>
+</item>
+<item>
+  <title>Sans resume</title>
+</item>
+<item>
+  <title>Article HN</title>
+  <description><![CDATA[<p>Article URL: <a href="https://example.org/a">https://example.org/a</a></p>
+  <p>Comments URL: <a href="https://news.ycombinator.com/item?id=1">https://news.ycombinator.com/item?id=1</a></p>
+  <p>Points: 42</p><p># Comments: 17</p>]]></description>
+</item>
+</channel></rss>"""
+
+RICH_ATOM_SAMPLE = b"""<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <title>Atom resume</title>
+    <summary type="html">&lt;p&gt;Texte &lt;em&gt;Atom&lt;/em&gt; complet.&lt;/p&gt;</summary>
+  </entry>
 </feed>"""
 
 
@@ -120,6 +147,36 @@ class ProviderTests(unittest.TestCase):
     def test_parse_feed_titles_rss_and_atom(self):
         self.assertEqual(parse_feed_titles(RSS_SAMPLE), ["Premiere & actu", "Deuxieme titre"])
         self.assertEqual(parse_feed_titles(ATOM_SAMPLE), ["Entree Atom"])
+
+    def test_parse_feed_items_extracts_clean_bodies(self):
+        items = parse_feed_items(RICH_RSS_SAMPLE)
+        self.assertEqual([item.title for item in items], ["Grand titre", "Sans resume", "Article HN"])
+        self.assertEqual(items[0].body, "Un resume utile & lisible.")
+        self.assertEqual(items[1].body, "")
+        self.assertEqual(items[2].body, "Discussion Hacker News: 42 points, 17 commentaires")
+
+        atom_items = parse_feed_items(RICH_ATOM_SAMPLE)
+        self.assertEqual(len(atom_items), 1)
+        self.assertEqual(atom_items[0].title, "Atom resume")
+        self.assertEqual(atom_items[0].body, "Texte Atom complet.")
+
+    def test_strip_html_removes_scripts_and_tags(self):
+        raw = "<style>x</style><p>Bonjour</p><script>alert(1)</script> le <b>monde</b>"
+        self.assertEqual(strip_html(raw), "Bonjour le monde")
+
+    def test_news_provider_exposes_reader_items(self):
+        config = {"feeds": [{"name": "Rich", "url": "https://news.example/rich"}]}
+        http = FakeHttp({"https://news.example/rich": RICH_RSS_SAMPLE})
+        cards = NewsProvider(config, http_get=http).fetch(1_700_000_000)
+        self.assertEqual(len(cards), 1)
+        card = cards[0]
+        self.assertEqual(len(card.items), 3)
+        self.assertEqual(card.items[0].title, "Grand titre")
+        self.assertIn("resume", card.items[0].body)
+        wire = card.to_wire()
+        self.assertEqual(len(wire["items"]), 3)
+        self.assertEqual(wire["items"][0]["title"], "Grand titre")
+        self.assertEqual(wire["items"][2]["body"], "Discussion Hacker News: 42 points, 17 commentaires")
 
     def test_news_provider_one_card_per_feed_and_fault_tolerance(self):
         http = FakeHttp(

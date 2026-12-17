@@ -88,7 +88,7 @@ Règle de travail : **toute écriture flash est précédée d'une vérification 
 
 ```bash
 cd firmware
-uvx --from platformio pio run                 # compile (v0.2.1 : ~529 Ko, 40 900 o RAM)
+uvx --from platformio pio run                 # compile (v0.3.0 : 1 041 997 o flash, 91 752 o RAM statique)
 uvx --from platformio pio run -t upload --upload-port /dev/ttyACM0
 ```
 
@@ -115,13 +115,19 @@ l'écran quand le pont tourne.
 - **Alimentation** : 500 mAh de la base M5GO Bottom ; l'USB fournit l'alimentation et les
   données via le CH9102. La batterie pourra être affichée plus tard via l'IP5306.
 - **Pas de PSRAM** : ne pas ajouter de gros buffers/heap dynamique sans vérifier la RAM.
-  La v0.2.1 (visage + bulles + LED + canvas) tient en 40 900 o de RAM statique (7,7 %) et
-  529 081 o de flash (16,8 %) ; le renderer visage maison évite la bibliothèque
-  `m5stack-avatar` et ses tâches de dessin concurrentes.
+  La v0.3.0 (visage Arale-chan, bulles, lecteur news, Wi-Fi/portail captif, LED, canvas)
+  tient en 91 752 o de RAM statique (17,2 %) et 1 041 997 o de flash (33,1 %) ; le renderer
+  visage maison évite la bibliothèque `m5stack-avatar` et ses tâches de dessin concurrentes.
 - **Canvas visage** : 16 bpp (153,6 Ko) échoue sans PSRAM (plus gros bloc DMA ~110 Ko) ;
   le repli 8 bpp RGB332 (76,8 Ko) est actif (`hello` → `"face_frame":"rgb332"`). Le tampon
   est dessiné hors écran puis poussé d'un bloc (`pushSprite`) toutes les ~70 ms, ce qui
   supprime le scintillement du rendu direct.
 - **Flashs validés** : v0.2.0 le 17/12 vers 22:50, puis v0.2.1 vers 22:58 (529 440 octets à
-  0x10000, « Hash of data verified ») ; pont reconnecté, `hello fw=0.2.1` reçu. Ne jamais
-  écrire sur la Core Fire si elle réapparaît sur le port.
+  0x10000, « Hash of data verified ») ; pont reconnecté, `hello fw=0.2.1` reçu. La v0.3.0
+  est compilée (1 041 997 octets) et testée côté hôte mais **pas encore flashée** ; sauvegarde
+  16 Mo re-vérifiée le 17/12 (`1159d5b4…`). Ne jamais écrire sur la Core Fire si elle
+  réapparaît sur le port.
+- **Wi-Fi / portail** : l'AP du portail ne sert qu'au provisionnement (WPA2 dérivé du MAC,
+  NVS `companion`). Les secrets saisis par l'utilisateur restent sur l'appareil ; ne jamais
+  les recopier dans `notes/` ni dans le dépôt. À valider sur matériel : portail captif,
+  reconnexion STA, portée, et comportement batterie (500 mAh) sans USB.

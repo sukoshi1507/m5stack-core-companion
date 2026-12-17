@@ -4,31 +4,37 @@ Transformer l'appareil **noir** (M5Stack Core/Basic gen.1 sur base M5GO Bottom) 
 compagnon USB : un écran 320×240, trois boutons et dix LED branchés sur l'ordinateur, qui
 affiche le statut de la machine, la météo, les actualités et les messages d'OpenCode / Claude.
 
-> **État au 17/12/2026** — firmware **v0.2.1 (visage animé, bulles BD, LED latérales animées)
-> flashé sur la Core noire** et reconnu par le pont (`hello fw=0.2.1`, canvas
-> `rgb332`). Sauvegarde 16 Mo vérifiée avant chaque écriture. Validation visuelle en cours
-> (visage, bulles, boutons A/B, animations LED).
+> **État au 17/12/2026** — firmware **v0.3.0 compilé, en attente de flash** sur la Core
+> noire (l'appareil porte encore la v0.2.1). La v0.3.0 ajoute le visage couleur inspiré
+> d'Arale-chan, le lecteur de news plein écran, le mode Wi-Fi style MiSTer Monitor et la
+> bascule USB ↔ Wi-Fi. Compilation : 1 041 997 o de flash (33,1 %), 91 752 o de RAM
+> statique (17,2 %). Sauvegarde 16 Mo vérifiée (`1159d5b4…`).
 
 ## Ce que fait le MVP
 
 | Élément | Comportement |
 |---|---|
-| Écran par défaut | **Visage animé** 320×240 façon Stack-chan sur fond noir : traits blancs centrés (yeux, sourcils, bouche, clignements, regard qui vagabonde, respiration) ; humeurs (`Happy`, `Angry`, `Sad`, `Doubt`, `Sleepy`, `Surprised`, `Neutral`) ; joues roses, point de statut et bulles gardent leurs couleurs. Rendu hors écran en canvas 8 bits (RGB332) puis envoyé en une fois pour éviter le scintillement. |
-| Bulles BD | À l'arrivée d'une notification agent ou quand des titres d'actualités changent : bulle style bande dessinée avec le titre / la une, et humeur associée (`ok` → sourire, `warn` → doute, `error` → colère). Aussi : « Coucou ! Connecte en USB. », « Je rafraichis... », « Tout est a jour ! », « Me revoila ! », « Message efface ! ». |
+| Écran par défaut | **Visage animé** 320×240 inspiré d'Arale-chan (Akira Toriyama) : visage rond couleur pêche, coupe au bol violette, grandes lunettes rondes, pin's étoile jaune, joues roses, clignements, regard qui vagabonde, respiration. Humeurs (`Happy`, `Angry`, `Sad`, `Doubt`, `Sleepy`, `Surprised`, `Neutral`). Rendu hors écran en canvas 8 bits RGB332 puis envoyé en une fois pour éviter le scintillement. |
+| Bulles BD | À l'arrivée d'une notification agent ou quand des titres d'actualités changent : bulle style bande dessinée avec le titre / la une, et humeur associée (`ok` → sourire, `warn` → doute, `error` → colère). Aussi : « Coucou ! Connecte en USB/WiFi. », « Je rafraichis... », « Tout est a jour ! », « Me revoila ! », « Message efface ! », « Mode USB / WiFi MiSTer ». |
 | Pages de cartes | Visibles en appuyant sur A ou B : notifications agents, statut ordinateur, météo, actualités (une page par flux). |
-| Bouton A (gauche) | Visage : appui court ouvre la dernière carte. Cartes : page précédente (depuis la première → retour au visage). Appui long : éteint / rallume l'écran. |
-| Bouton B (milieu) | Visage : appui court ouvre la première carte. Cartes : page suivante (depuis la dernière → retour au visage). Appui long : cycle de luminosité (200 → 100 → 35). |
-| Bouton C (droite) | Appui court : rafraîchit les données (météo, actus, statut). Appui long : efface la notification agent la plus récente. |
-| Retour automatique | Après 15 s sans appui dans les cartes, retour au visage. |
-| 10 LED M5GO Bottom | 5 LED par côté. **Hors ligne** : respiration bleue lente. **Rafraîchissement** (C court) : comète bleu/blanc qui balaie de gauche à droite. **Visage** : onde colorée selon l'humeur (vert joyeux qui ondule, rouge colère qui bat vite, ambre doute en balancier gauche/droite, indigo lent pour tristesse/sommeil, orange scintillant pour surprise, cyan neutre qui respire) ; à l'apparition d'une bulle, éclair blanc qui se propage depuis le centre. **Cartes** : couleur d'accent en respiration douce + LED marqueur vive pour la page active. |
+| Lecteur de news plein écran | Sur une carte actualités, A/B sélectionnent un titre (aux extrémités A/B changent de page). C court ouvre le lecteur : étoiles scintillantes, barres de cuivre animées, titre ambre, résumé blanc qui défile verticalement en douceur (~18 px/s), barre de progression, compteur d'articles. A/B passent à l'article précédent/suivant (boucle), C revient à la liste, C long efface la dernière notif agent. |
+| Bouton A (gauche) | Visage : appui court ouvre la dernière carte. Cartes : page précédente (depuis la première → retour au visage) ; sur une carte news, sélectionne le titre précédent. Lecteur : article précédent. Appui long : éteint / rallume l'écran. |
+| Bouton B (milieu) | Visage : appui court ouvre la première carte. Cartes : page suivante (depuis la dernière → retour au visage) ; sur une carte news, sélectionne le titre suivant. Lecteur : article suivant. Appui long : cycle de luminosité (200 → 100 → 35). |
+| Bouton C (droite) | Appui court : rafraîchit les données (météo, actus, statut) ou ouvre le lecteur sur une news sélectionnée / revient à la liste. Appui long : efface la notification agent la plus récente. |
+| A+B maintenus ~1,1 s | Bascule le mode de transport **USB ↔ Wi-Fi (style MiSTer Monitor)** à chaud, mémorisé dans la NVS dédiée `companion`. |
+| Retour automatique | Après 15 s sans appui dans les cartes, retour au visage (désactivé pendant la lecture d'un article). |
+| 10 LED M5GO Bottom | 5 LED par côté. **Hors ligne** : respiration bleue lente. **Rafraîchissement** : comète bleu/blanc. **Visage** : onde colorée selon l'humeur, éclair blanc à l'apparition d'une bulle. **Cartes** : accent en respiration + marqueur de page. **Lecteur** : vague ambre/orange qui parcourt les LED. **Portail Wi-Fi** : respiration violet/ambre. |
 | USB série | CH9102, 115200 8N1, JSON par ligne (NDJSON). |
+| Wi-Fi | Mode client 2,4 GHz **style MiSTer Monitor** : l'appareil interroge le pont hôte en HTTP (`/state?seq=`) et lui envoie les événements boutons (`/event`). Provisionnement par **portail captif** (AP WPA2 dédié, NVS `companion`, sans lire la NVS d'origine du launcher). |
 
 Le pont tourne sur l'ordinateur (Python) et pousse des **snapshots** de cartes à l'appareil.
 Les fournisseurs sont :
 
 - `status` : date/heure, nom d'hôte, charge moyenne (local, aucune donnée sensible) ;
 - `weather` : Open-Meteo, sans clé API (lieu ou coordonnées dans la config locale) ;
-- `news` : flux RSS/Atom configurables (Hacker News et Le Monde par défaut) ;
+- `news` : flux RSS/Atom configurables (Hacker News et Le Monde par défaut), avec pour
+  chaque une le titre complet et un résumé nettoyé (jusqu'à 180 + 600 caractères ASCII)
+  envoyés dans `items` pour le lecteur plein écran ;
 - `agent` : cartes poussées par OpenCode, Claude Code ou n'importe quel script via l'API HTTP
   locale `http://127.0.0.1:8765/notify` (TTL par défaut 900 s, 2 cartes agent max).
 
@@ -138,6 +144,29 @@ curl -s -X POST http://127.0.0.1:8765/notify \
   -d '{"source":"mon-outil","title":"Termine","body":"Rapport disponible","level":"ok","ttl":600}'
 ```
 
+## Mode Wi-Fi style MiSTer Monitor
+
+Inspiré de `chipster6502/MiSTer_monitor` : un serveur hôte expose l'état en JSON et le
+firmware ESP32 l'interroge en HTTP, au lieu de dépendre du câble USB.
+
+1. Côté PC, dans `~/.config/m5stack-core-companion/config.json`, activer `device_http`
+   (défaut : `0.0.0.0:8766`) et **définir un `token`** si le réseau local n'est pas de
+   confiance. Lancer `companion-bridge run`.
+2. Côté appareil : au premier démarrage sans configuration, ou en **maintenant C ~1,6 s au
+   démarrage**, l'écran affiche `CONFIG WIFI` avec le nom de l'AP
+   (`CoreCompanion-XXXX`) et sa clé (`core-XXXXXXXXXXXX`).
+3. Se connecter à cet AP en WPA2, ouvrir `http://192.168.4.1` (le portail captif s'ouvre
+   souvent seul), saisir le SSID/mot de passe Wi-Fi 2,4 GHz, l'IP du PC, le port 8766, le
+   jeton et le mode **WiFi (style MiSTer Monitor)**, puis enregistrer : l'appareil redémarre.
+4. L'appareil sonde `GET /state?seq=<n>` (204 si inchangé) et poste les actions sur
+   `POST /event` avec l'en-tête `X-Companion-Token`. Le câble USB reste utilisable en
+   secours ; **A+B maintenus ~1,1 s** bascule à chaud entre USB et Wi-Fi.
+
+Les identifiants sont stockés uniquement dans la NVS `companion` du firmware ; la NVS
+d'origine du launcher (Wi-Fi, clés Meshtastic) n'est jamais lue ni modifiée. Le portail AP
+est protégé par WPA2 et la configuration se fait sur l'appareil lui-même, sans publier de
+secrets dans le dépôt.
+
 ## Utilisation avec la Core noire (plus tard)
 
 Quand la Core noire sera branchée à la place de la Fire, demander le port série à l'utilisateur
@@ -166,16 +195,18 @@ des broches et de la table de partitions est dans `docs/`.
 
 ## Limites actuelles
 
-- Le firmware ne va pas sur Internet tout seul : l'appareil n'a ni Wi-Fi configuré ni stockage
-  pour les actualités/météo. Le mode « autonome » actuel = branché en USB, alimenté par
-  l'ordinateur, avec le pont qui fournit les données. Un vrai mode Wi-Fi autonome est en
-  feuille de route (`docs/roadmap.md`).
+- La v0.3.0 (visage Arale-chan, lecteur news, Wi-Fi style MiSTer Monitor, bascule USB ↔ Wi-Fi)
+  est **compilée et testée côté hôte (30 tests OK)** mais **pas encore flashée** : la Core
+  noire porte la v0.2.1. Le flash attend la reconnexion de l'appareil et l'accord explicite
+  de l'utilisateur, après vérification de la sauvegarde 16 Mo (SHA-256 vérifié le 17/12).
+- En mode Wi-Fi, l'appareil **ne va pas sur Internet tout seul** : il interroge le pont
+  Python sur le réseau local (météo, RSS et statut restent gérés par le PC). Un mode
+  autonome sans pont (Wi-Fi + HTTP/TLS embarqué) reste en feuille de route.
 - Le GPS n'est plus sur cet appareil (utilisé sur la Core Fire).
-- La v0.2.1 a été flashée et le clignotement du rendu direct a été corrigé par le canvas
-  hors écran ; restent à confirmer à l'œil le confort du visage (~14 i/s), la lisibilité des
-  bulles, les boutons A/B, les motifs des 10 LED latérales et l'ordre physique des LED.
-- Sans PSRAM, le canvas 16 bits (154 Ko) ne tient pas dans le plus gros bloc DMA libre
-  (~110 Ko) : le repli 8 bits RGB332 (77 Ko) est utilisé (`face_frame: "rgb332"` dans
-  `hello`).
+- Sans PSRAM, le canvas 16 bits (154 Ko) ne tient pas : le repli 8 bits RGB332 (77 Ko) est
+  utilisé (`face_frame: "rgb332"` dans `hello`). La v0.3.0 reste à valider à l'œil sur
+  matériel (nouveau visage, lecteur, portail, mémoire libre réelle).
+- La lecture d'un article utilise un tampon de 13 312 octets partagé entre la ligne série
+  et la réponse HTTP ; les corps RSS sont limités à 600 caractères et 5 articles par flux.
 - Les bulles sont déduites côté appareil en comparant les snapshots `state` (aucun changement
   de protocole) ; voir `docs/protocol.md`.

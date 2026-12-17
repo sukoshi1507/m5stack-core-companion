@@ -64,12 +64,43 @@ Note : le firmware Stack-chan actuel (`stack-chan/stack-chan`, Moddable/JS, MODs
 est une autre base, orientée CoreS3 avec servos ; il ne se greffe pas tel quel sur notre
 firmware Arduino C++ et notre pont USB. On reprend le rendu du visage, pas l'écosystème.
 
+## v0.3 — Visage Arale-chan, lecteur de news, mode Wi-Fi style MiSTer Monitor (compilé, à flasher)
+
+Implémenté le 17/12/2026 après : « on peut refaire le visage ? plus joli inspiré de Arale
+chan de Akira Toriyama », « il faut pouvoir basculer en mode MiSTer_Monitor » et
+`chipster6502/MiSTer_monitor`.
+
+- [x] Visage v0.3.0 inspiré d'Arale-chan : coupe au bol violette, visage pêche, grandes
+      lunettes rondes, pin's étoile, joues roses, sourcils/bouche selon l'humeur ; rendu
+      canvas 8 bits conservé.
+- [x] Hôte : `items: [{title, body}]` (5 max, 180/600 car. ASCII) dans les cartes `news` ;
+      résumés RSS/Atom nettoyés (HTML supprimé, HN converti en « Discussion Hacker News:
+      N points, M commentaires »). `MAX_WIRE_BYTES = 12288`.
+- [x] `DeviceServer` HTTP sur `0.0.0.0:8766` : `GET /state?seq=` (204 si inchangé),
+      `POST /event`, jeton `X-Companion-Token` optionnel, `/health` ouvert.
+- [x] Firmware : sélection d'un titre A/B sur une carte news, C court ouvre le lecteur plein
+      écran (étoiles, barres de cuivre, titre ambre, corps blanc défilant ~18 px/s,
+      progression), A/B articles précédent/suivant, C ferme, timeout 15 s désactivé en
+      lecture ; bulles et LED adaptées (motif lecteur).
+- [x] Mode Wi-Fi : client STA qui interroge le pont (`/state?seq=`), `POST /event` pour les
+      boutons ; portail captif AP WPA2 `CoreCompanion-XXXX` (DNS fourre-tout + formulaire
+      SSID/mot de passe/hôte/port/jeton/mode, scan des réseaux), NVS dédiée `companion`,
+      portail de secours après 25 s, C maintenu ~1,6 s au boot pour forcer le portail.
+- [x] Bascule à chaud USB ↔ Wi-Fi : A+B maintenus ~1,1 s, mémorisée en NVS ; USB toujours
+      actif en réception.
+- [x] Compilation : 1 041 997 o de flash (33,1 %), 91 752 o de RAM statique (17,2 %) ;
+      **30 tests hôtes OK**.
+- [ ] Flasher la v0.3.0 après accord explicite et sauvegarde re-vérifiée (en cours : appareil
+      débranché au moment de la préparation).
+- [ ] Valider sur matériel : nouveau visage, lecteur et défilement, portail Wi-Fi, NVS,
+      reconnexion STA, `/state`/`/event`, confort des LED.
+
 ## v0.5 — Mode autonome Wi-Fi (sans pont)
 
 Objectif : l'appareil se connecte au Wi-Fi et récupère lui-même météo + RSS.
 
-- [ ] Provisionnement Wi-Fi (portail captif ou commandes série) avec stockage dédié, sans
-      lire la NVS du launcher d'origine.
+- [x] Provisionnement Wi-Fi par portail captif avec stockage dédié `companion`, sans lire la
+      NVS du launcher d'origine (livré en v0.3.0 pour le pont LAN).
 - [ ] Client HTTP(S) + parsing JSON/RSS côté ESP32 (attention RAM sans PSRAM, TLS coûteux).
 - [ ] Horloge NTP, rafraîchissement périodique, cache dans la partition `spiffs`.
 - [ ] Bascule automatique : mode USB compagnon si l'hôte est présent, sinon mode autonome.
