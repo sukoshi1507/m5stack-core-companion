@@ -1326,12 +1326,12 @@ void drawAvatar(uint32_t now) {
   const FaceMood mood = online ? (gBubbleActive ? (FaceMood)gBubbleMood : MOOD_NEUTRAL) : MOOD_SLEEPY;
 
   // Blink, gaze and breathing animation state.
-  if (gNextBlinkMs == 0) gNextBlinkMs = now + 1800 + nextRandom() % 1600;
-  if (gNextGazeMs == 0) gNextGazeMs = now + 1200;
+  if (gNextBlinkMs == 0) gNextBlinkMs = now + 2200 + nextRandom() % 1800;
+  if (gNextGazeMs == 0) gNextGazeMs = now + 1400;
   if ((int32_t)(now - gNextGazeMs) >= 0) {
     gGazeTargetX = (int)(nextRandom() % 7) - 3;
-    gGazeTargetY = (int)(nextRandom() % 5) - 2;
-    gNextGazeMs = now + 1500 + nextRandom() % 2200;
+    gGazeTargetY = (int)(nextRandom() % 3) - 1;
+    gNextGazeMs = now + 1800 + nextRandom() % 2400;
   }
   if (gGazeX < gGazeTargetX) gGazeX++;
   else if (gGazeX > gGazeTargetX) gGazeX--;
@@ -1348,11 +1348,11 @@ void drawAvatar(uint32_t now) {
     uint32_t elapsed = now - gBlinkStartMs;
     if (elapsed >= kBlinkDurationMs) {
       gBlinking = false;
-      gNextBlinkMs = now + 2200 + nextRandom() % 2800;
+      gNextBlinkMs = now + 2400 + nextRandom() % 3000;
     } else {
       float p = (float)elapsed / (float)kBlinkDurationMs;
       float o = (p < 0.35f) ? (1.0f - p / 0.35f) : ((p - 0.35f) / 0.65f);
-      if (o < 0.05f) o = 0.05f;
+      if (o < 0.04f) o = 0.04f;
       eyeOpen = o;
     }
   }
@@ -1364,255 +1364,88 @@ void drawAvatar(uint32_t now) {
   int bCount = 0;
   if (online && gBubbleActive) bCount = wrapBubble(gBubbleText, bLines);
 
-  // Chibi face group: a cheerful kawaii girl with pastel pink hair, twin tails,
-  // big sparkling eyes and a little bow. Slides down under tall speech bubbles.
+  // Ultra-minimal digital face: two white dot eyes and a small mouth line on
+  // a glossy black screen. The group slides down under tall speech bubbles.
   float targetDy = kFaceBaseDy;
   if (bCount > 0) targetDy += (float)(bCount * 9);
   gFaceDy += (targetDy - gFaceDy) * 0.35f;
   const int off = (int)(gFaceDy >= 0.0f ? gFaceDy + 0.5f : gFaceDy - 0.5f) + breath;
   const int cx = 160;
-  const int cy = 176 + off;        // base centre ~142
-  const int hy = cy + 2;           // hair centre
-  const int fy = hy + 5;           // face centre
-  const int ey = hy - 4;           // eye centre line
-  const int exL = cx - 36;
-  const int exR = cx + 36;
+  const int cy = 176 + off;        // face centre ~142
+  const int eyeY = cy - 6;
+  const int mouthY = cy + 38;
+  const int eyeDx = 46;
 
-  // Palette (all pastel, quantised cleanly by the RGB332 canvas).
-  const uint16_t bg = rgb565(0x070B12);
-  const uint16_t glowA = rgb565(0x0C1628);
-  const uint16_t glowB = rgb565(0x142040);
-  const uint16_t hair = rgb565(0xFF9EC8);
-  const uint16_t hairDark = rgb565(0xC2578C);
-  const uint16_t hairHi = rgb565(0xFFE2F0);
-  const uint16_t skin = rgb565(0xFFE6D5);
-  const uint16_t skinShade = rgb565(0xF6C6B2);
-  const uint16_t ink = rgb565(0x6B3550);
-  const uint16_t irisDark = rgb565(0x33286B);
-  const uint16_t irisMid = rgb565(0x6D5CD6);
-  const uint16_t irisGlow = rgb565(0x9BE8FF);
-  const uint16_t pupil = rgb565(0x140F2E);
-  const uint16_t cheek = rgb565(0xFF8FB0);
-  const uint16_t mouthDark = rgb565(0xB83A5E);
-  const uint16_t tongue = rgb565(0xFF8FA8);
-  const uint16_t bow = rgb565(0x8FE8FF);
-  const uint16_t bowDark = rgb565(0x3C8FB8);
-  const uint16_t bowKnot = rgb565(0xFFE066);
-  const uint16_t star = rgb565(0xFFE066);
-  const uint16_t tear = rgb565(0x9BE8FF);
+  const uint16_t bg = rgb565(0x000000);
   const uint16_t white = rgb565(0xFFFFFF);
+  const uint16_t glow = rgb565(0x0C1220);  // faint screen bloom behind the eyes
   const uint16_t paper = rgb565(kColPaper);
   const uint16_t bubbleInk = rgb565(kColInk);
 
   d.startWrite();
   d.fillScreen(bg);
-  d.fillCircle(cx, hy + 6, 134, glowA);
-  d.fillCircle(cx, hy + 6, 104, glowB);
 
-  // Twin tails behind the head, with round tips.
-  for (int side = -1; side <= 1; side += 2) {
-    const int tx = cx + side * 102;
-    d.fillEllipse(tx, hy + 28, 19, 46, hair);
-    d.fillCircle(cx + side * 108, hy + 66, 21, hair);
-    d.drawEllipse(tx, hy + 28, 19, 46, hairDark);
-    d.drawEllipse(tx, hy + 28, 20, 47, hairDark);
-    d.drawCircle(cx + side * 108, hy + 66, 21, hairDark);
-    d.drawCircle(cx + side * 108, hy + 66, 22, hairDark);
-    // Tail highlight.
-    d.drawWideLine(tx + side * 4, hy + 8, tx + side * 6, hy + 34, 3.0f, hairHi);
-    d.drawWideLine(cx + side * 108 - 8, hy + 62, cx + side * 108 - 2, hy + 78, 2.4f, hairHi);
-  }
+  // Faint halo so the white dots feel lit, not pasted on.
+  d.fillCircle(cx - eyeDx, eyeY, 20, glow);
+  d.fillCircle(cx + eyeDx, eyeY, 20, glow);
 
-  // Main hair silhouette.
-  d.fillEllipse(cx, hy - 4, 98, 92, hair);
-  d.drawEllipse(cx, hy - 4, 98, 92, hairDark);
-  d.drawEllipse(cx, hy - 4, 99, 93, hairDark);
-
-  // Face with soft shading.
-  d.fillEllipse(cx, fy, 74, 66, skin);
-  d.fillEllipse(cx - 28, fy - 22, 24, 15, rgb565(0xFFF1E6));
-  d.fillEllipse(cx - 64, fy + 14, 8, 15, skinShade);
-  d.fillEllipse(cx + 64, fy + 14, 8, 15, skinShade);
-  d.drawEllipse(cx, fy, 74, 66, ink);
-  d.drawEllipse(cx, fy, 75, 67, ink);
-
-  // Fringe: rounded bangs above the eyes and side locks along the cheeks.
-  d.fillEllipse(cx, hy - 62, 82, 35, hair);
-  d.fillCircle(cx - 58, hy - 40, 19, hair);
-  d.fillCircle(cx + 58, hy - 40, 19, hair);
-  d.fillEllipse(cx - 74, hy + 4, 15, 40, hair);
-  d.fillEllipse(cx + 74, hy + 4, 15, 40, hair);
-  d.drawEllipse(cx - 74, hy + 4, 15, 40, hairDark);
-  d.drawEllipse(cx + 74, hy + 4, 15, 40, hairDark);
-  // Glossy hair highlights.
-  d.drawArc(cx - 6, hy - 26, 70, 52, 205.0f, 292.0f, hairHi);
-  d.drawWideLine(cx + 30, hy - 68, cx + 56, hy - 54, 3.0f, hairHi);
-  d.drawWideLine(cx + 26, hy - 62, cx + 46, hy - 50, 1.6f, hairHi);
-  d.drawArc(cx - 74, hy + 6, 10, 26, 100.0f, 190.0f, hairHi);
-
-  // Ahoge (little curl on top).
-  d.drawArc(cx + 6, hy - 98, 12, 13, 210.0f, 345.0f, hairDark);
-  d.drawArc(cx + 6, hy - 98, 11, 12, 210.0f, 345.0f, hair);
-  d.fillCircle(cx + 17, hy - 92, 3, hair);
-  d.drawCircle(cx + 17, hy - 92, 3, hairDark);
-
-  // Ribbon bows at the twin-tail roots.
-  for (int side = -1; side <= 1; side += 2) {
-    const int bx = cx + side * 92;
-    const int by = hy - 2;
-    d.fillTriangle(bx, by, bx + side * 20, by - 13, bx + side * 20, by + 11, bow);
-    d.fillTriangle(bx, by, bx + side * 14, by - 9, bx + side * 14, by + 9, bow);
-    d.drawLine(bx, by, bx + side * 20, by - 13, bowDark);
-    d.drawLine(bx, by, bx + side * 20, by + 11, bowDark);
-    d.drawLine(bx + side * 20, by - 13, bx + side * 20, by + 11, bowDark);
-    d.fillCircle(bx, by, 4, bowKnot);
-    d.drawCircle(bx, by, 4, bowDark);
-  }
-
-  // Brows.
-  const int browY = ey - 29;
-  switch (mood) {
-    case MOOD_HAPPY:
-      d.drawWideLine(exL - 12, browY + 2, exL + 12, browY - 2, 2.6f, ink);
-      d.drawWideLine(exR - 12, browY - 2, exR + 12, browY + 2, 2.6f, ink);
-      break;
-    case MOOD_ANGRY:
-      d.drawWideLine(exL - 12, browY - 3, exL + 12, browY + 4, 3.0f, ink);
-      d.drawWideLine(exR - 12, browY + 4, exR + 12, browY - 3, 3.0f, ink);
-      break;
-    case MOOD_SAD:
-      d.drawWideLine(exL - 12, browY + 5, exL + 12, browY - 2, 2.6f, ink);
-      d.drawWideLine(exR - 12, browY - 2, exR + 12, browY + 5, 2.6f, ink);
-      break;
-    case MOOD_DOUBT:
-      d.drawWideLine(exL - 12, browY + 1, exL + 12, browY + 1, 2.6f, ink);
-      d.drawWideLine(exR - 12, browY - 5, exR + 12, browY - 8, 2.6f, ink);
-      break;
-    case MOOD_SURPRISED:
-      d.drawArc(exL, browY - 1, 11, 6, 200.0f, 340.0f, ink);
-      d.drawArc(exR, browY - 1, 11, 6, 200.0f, 340.0f, ink);
-      break;
-    case MOOD_SLEEPY:
-      d.drawWideLine(exL - 11, browY + 3, exL + 11, browY + 3, 2.2f, ink);
-      d.drawWideLine(exR - 11, browY + 3, exR + 11, browY + 3, 2.2f, ink);
-      break;
-    default:
-      d.drawWideLine(exL - 12, browY + 2, exL + 12, browY, 2.6f, ink);
-      d.drawWideLine(exR - 12, browY, exR + 12, browY + 2, 2.6f, ink);
-      break;
-  }
-
-  // Big sparkling eyes.
-  const int eyeXs[2] = {exL, exR};
-  const bool eyesClosed = (mood == MOOD_SLEEPY) || (eyeOpen < 0.34f);
+  const int eyeXs[2] = {cx - eyeDx, cx + eyeDx};
+  const bool eyesClosed = (mood == MOOD_SLEEPY) || (eyeOpen < 0.30f);
   for (int i = 0; i < 2; ++i) {
     const int ex = eyeXs[i];
     if (eyesClosed) {
-      // Happy closed arcs (curved upward).
-      d.drawArc(ex, ey + 5, 15, 10, 205.0f, 335.0f, ink);
-      d.drawArc(ex, ey + 5, 14, 9, 205.0f, 335.0f, ink);
-      d.drawWideLine(ex + (i == 0 ? -17 : 17), ey + 2,
-                     ex + (i == 0 ? -21 : 21), ey - 3, 2.2f, ink);
-      continue;
+      // Calm closed line (also used during a blink).
+      d.fillEllipse(ex, eyeY, 10, 2, white);
+    } else {
+      int rx = 10;
+      int ry = (int)(10.0f * eyeOpen);
+      if (ry < 2) ry = 2;
+      if (mood == MOOD_SURPRISED) {
+        rx = 11;
+        ry = (ry * 11) / 10;
+      }
+      d.fillEllipse(ex + gGazeX, eyeY + gGazeY, rx, ry, white);
     }
-    const int ry = (int)(19.0f * eyeOpen);
-    const int rx = (int)(15.0f * (0.88f + 0.12f * eyeOpen));
-    const int gx = gGazeX;
-    const int gy = gGazeY;
-
-    // Iris: dark top, glowing violet middle, cyan crescent at the bottom.
-    d.fillEllipse(ex, ey, rx + 1, ry + 1, ink);
-    d.fillEllipse(ex, ey, rx, ry, irisDark);
-    if (ry > 8) {
-      d.fillEllipse(ex + gx, ey + (ry * 2) / 5 + gy, rx - 3, ry / 2, irisMid);
-      d.fillEllipse(ex + gx, ey + (ry * 3) / 5 + gy, rx - 5, ry / 4, irisGlow);
-    }
-    d.fillEllipse(ex + gx, ey + gy, 6, (ry > 12 ? 9 : ry - 2), pupil);
-
-    // Sparkling highlights (big upper-left, small lower-right).
-    const int hr = (ry > 12) ? 5 : 3;
-    d.fillCircle(ex - 5 + gx / 2, ey - ry / 2 + gy / 2, hr, white);
-    if (ry > 12) {
-      d.fillCircle(ex + 5 + gx / 2, ey + ry / 2 + gy / 2, 2, white);
-      d.fillCircle(ex - 8 + gx / 2, ey - ry / 2 + 6, 2, white);
-      d.drawPixel(ex + 1 + gx / 2, ey - ry / 2 - 4, white);
-    }
-    // Thick upper lash line with a tiny outer wing.
-    d.drawWideLine(ex - rx, ey - ry + 4, ex, ey - ry, 2.6f, ink);
-    d.drawWideLine(ex, ey - ry, ex + rx, ey - ry + 4, 2.6f, ink);
-    d.drawWideLine(ex + (i == 0 ? -rx : rx), ey - ry + 4,
-                   ex + (i == 0 ? -rx - 5 : rx + 5), ey - ry + 1, 2.4f, ink);
   }
 
-  // Rosy cheeks with little blush strokes.
-  d.fillEllipse(cx - 54, fy + 24, 13, 7, cheek);
-  d.fillEllipse(cx + 54, fy + 24, 13, 7, cheek);
-  d.drawLine(cx - 60, fy + 22, cx - 56, fy + 26, rgb565(0xE86A90));
-  d.drawLine(cx - 55, fy + 22, cx - 51, fy + 26, rgb565(0xE86A90));
-  d.drawLine(cx + 51, fy + 22, cx + 55, fy + 26, rgb565(0xE86A90));
-  d.drawLine(cx + 56, fy + 22, cx + 60, fy + 26, rgb565(0xE86A90));
-
-  // Tiny nose and mouth.
-  d.fillCircle(cx, fy + 21, 1, ink);
-  const int my = fy + 37;
+  // Mouth: one small line, with only tiny variations per mood.
   switch (mood) {
     case MOOD_HAPPY:
-      d.fillEllipse(cx, my + 1, 14, 9, mouthDark);
-      d.fillEllipse(cx, my + 5, 9, 4, tongue);
-      d.drawArc(cx, my, 14, 9, 10.0f, 170.0f, ink);
+      // Gentle upward curve.
+      d.drawArc(cx, mouthY - 1, 13, 8, 25.0f, 155.0f, white);
+      d.drawArc(cx, mouthY - 1, 12, 7, 25.0f, 155.0f, white);
       break;
     case MOOD_ANGRY:
-      d.drawArc(cx, my + 6, 10, 6, 205.0f, 335.0f, ink);
-      d.drawWideLine(cx - 9, my + 2, cx - 5, my + 4, 2.0f, ink);
-      d.drawWideLine(cx + 9, my + 2, cx + 5, my + 4, 2.0f, ink);
+      d.drawArc(cx, mouthY + 7, 11, 7, 205.0f, 335.0f, white);
+      d.drawArc(cx, mouthY + 7, 10, 6, 205.0f, 335.0f, white);
       break;
     case MOOD_SAD:
-      d.drawArc(cx, my + 6, 10, 6, 205.0f, 335.0f, ink);
-      d.fillEllipse(exL - 3, ey + 18, 3, 5, tear);
-      d.fillCircle(exL - 3, ey + 23, 2, tear);
+      d.drawArc(cx, mouthY + 6, 11, 6, 205.0f, 335.0f, white);
+      d.drawArc(cx, mouthY + 6, 10, 5, 205.0f, 335.0f, white);
       break;
     case MOOD_DOUBT:
-      d.drawWideLine(cx - 9, my + 1, cx + 8, my - 1, 2.4f, ink);
+      d.drawWideLine(cx - 8, mouthY + 1, cx + 7, mouthY - 1, 3.0f, white);
       break;
     case MOOD_SLEEPY:
-      d.fillEllipse(cx, my, 6, 4, mouthDark);
+      d.drawWideLine(cx - 7, mouthY, cx + 7, mouthY, 3.0f, white);
       break;
     case MOOD_SURPRISED:
-      d.fillEllipse(cx, my, 7, 9, mouthDark);
-      d.fillEllipse(cx, my + 3, 4, 3, tongue);
+      d.drawCircle(cx, mouthY, 5, white);
+      d.drawCircle(cx, mouthY, 4, white);
       break;
     default:
-      // Cat-like little smile: two small arcs.
-      d.drawArc(cx - 7, my, 7, 5, 15.0f, 165.0f, ink);
-      d.drawArc(cx + 7, my, 7, 5, 15.0f, 165.0f, ink);
+      d.drawWideLine(cx - 10, mouthY, cx + 10, mouthY, 3.0f, white);
       break;
-  }
-
-  // Twinkling kawaii sparkles around the face.
-  for (int i = 0; i < 4; ++i) {
-    int sx, sy;
-    switch (i) {
-      case 0: sx = cx - 122; sy = hy - 62; break;
-      case 1: sx = cx + 126; sy = hy - 48; break;
-      case 2: sx = cx - 112; sy = hy + 62; break;
-      default: sx = cx + 118; sy = hy + 70; break;
-    }
-    const float tw = 0.5f + 0.5f * sinf((float)now * 0.0035f + (float)i * 1.9f);
-    const int r = 2 + (int)(tw * 3.0f);
-    const uint16_t col = (i == 1) ? star : white;
-    d.drawFastHLine(sx - r, sy, 2 * r + 1, col);
-    d.drawFastVLine(sx, sy - r, 2 * r + 1, col);
-    d.fillCircle(sx, sy, 1, col);
   }
 
   // Sleepy zzz when the host bridge is offline.
   if (!online) {
     d.setFont(&fonts::Font2);
-    d.setTextColor(rgb565(kColText), bg);
+    d.setTextColor(rgb565(kColMuted), bg);
     d.setTextDatum(top_left);
     const int zphase = (int)((now / 600) % 3);
-    d.drawString("z", 262, 108 - zphase * 5);
-    d.drawString("z", 280, 88 - zphase * 4);
+    d.drawString("z", 264, 104 - zphase * 5);
+    d.drawString("z", 282, 86 - zphase * 4);
   }
 
   // Comic speech bubble.
